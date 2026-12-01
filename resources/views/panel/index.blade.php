@@ -425,21 +425,22 @@
 @can('panel-ordenes-pendientes')
 @php
     $fkTiendaActual = session('user_fkTienda') ?? Auth::user()->fkTienda ?? null;
-    $userIdActual   = Auth::id();
+    $userIdActual   = Auth::user();
 
-    // 1. Limpieza automática en BD de registros en caché con más de 3 días sin actualización
-    if ($fkTiendaActual) {
-        \Illuminate\Support\Facades\DB::table('cache_ordenes_pendientes')
+
+    if (Auth::user()) {
+       $idTecnico = \Illuminate\Support\Facades\DB::table('tecnico')
             ->where('fkTienda', $fkTiendaActual)
-            ->where('updated_at', '<', now()->subDays(3))
-            ->delete();
+            ->where('fkuser', Auth::user())
+            ->value('id');
     }
+
 
     // 2. Obtener el centro asociado al usuario actual (si es técnico)
     $centroUsuario = null;
     if ($fkTiendaActual && $userIdActual) {
         $centroUsuario = \Illuminate\Support\Facades\DB::table('movimientomateriales')
-            ->where('fkTecnico', $userIdActual)
+            ->where('fkTecnico', $idTecnico)
             ->where('fkTienda', $fkTiendaActual)
             ->where('ESTATUS', '<>', 'INSTALADO_CERRADO')
             ->where('ESTATUS', '<>','INSTALADO')
@@ -458,7 +459,7 @@
         ->where('et.ESTATUS', '<>', 'C')
         ->where('et.ESTATUS', '<>', 'RE')
         ->where('et.ESTATUS', '<>', 'B')
-        ->where('et.fkTecnico', $userIdActual)
+        ->where('et.fkTecnico', $idTecnico)
         ->select(
             'cop.fkExpediente',
             'cop.orden_8',
