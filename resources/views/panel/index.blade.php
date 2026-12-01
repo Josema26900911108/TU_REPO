@@ -432,4 +432,75 @@
 <!---script src="{{ asset('assets/demo/chart-bar-demo.js') }}"></script--->
 <script src="https://cdn.jsdelivr.net/npm/simple-datatables@latest" crossorigin="anonymous"></script>
 <script src="{{ asset('js/datatables-simple-demo.js') }}"></script>
+<script>
+    // Función para actualizar la hora cada segundo
+    function actualizarHora() {
+        const ahora = new Date();
+        const horaFormateada = ahora.toLocaleTimeString();
+        const elHora = document.getElementById('hora-actual');
+        if (elHora) {
+            elHora.textContent = horaFormateada;
+        }
+    }
+
+    // Actualizar la hora inmediatamente y luego cada segundo
+    actualizarHora();
+    setInterval(actualizarHora, 1000);
+
+    // 1. PRIMERO definimos las funciones de limpieza
+    window.borrarMaterialesDeOrden = function(numOrden) {
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith('cache_materiales_' + numOrden)) {
+                localStorage.removeItem(k);
+            }
+        }
+    };
+
+    window.limpiarOrdenesInactivas = function() {
+        const CINCO_DIAS_MS = 5 * 24 * 60 * 60 * 1000;
+        const ahora = Date.now();
+
+        // Revisar todas las órdenes (combos)
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+            const clave = localStorage.key(i);
+            if (!clave) continue;
+
+            if (clave.startsWith('combos_orden_')) {
+                try {
+                    const data = JSON.parse(localStorage.getItem(clave)) || {};
+                    
+                    // Si es un registro viejo sin fecha, le asignamos hoy para darle 5 días de gracia
+                    if (!data.actualizadoEn) {
+                        data.actualizadoEn = ahora;
+                        localStorage.setItem(clave, JSON.stringify(data));
+                    } else if ((ahora - data.actualizadoEn) > CINCO_DIAS_MS) {
+                        // Ya pasaron los 5 días: borrar combos y materiales de esta orden
+                        const numOrden = clave.replace('combos_orden_', '');
+                        localStorage.removeItem(clave);
+                        window.borrarMaterialesDeOrden(numOrden);
+                    }
+                } catch (e) {
+                    localStorage.removeItem(clave);
+                }
+            }
+        }
+
+        // Limpiar materiales viejos que no tienen ningún 'combos_orden_' asociado
+        for (let i = localStorage.length - 1; i >= 0; i--) {
+            const clave = localStorage.key(i);
+            if (clave && clave.startsWith('cache_materiales_')) {
+                const match = clave.match(/^cache_materiales_(\d+)/);
+                const numOrden = match ? match[1] : null;
+                if (!numOrden || !localStorage.getItem('combos_orden_' + numOrden)) {
+                    localStorage.removeItem(clave);
+                }
+            }
+        }
+    };
+
+    // 2. DESPUÉS ejecutamos la limpieza
+    window.limpiarOrdenesInactivas();
+</script>
+
 @endpush
