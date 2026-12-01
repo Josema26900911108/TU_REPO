@@ -26,6 +26,8 @@ use App\Http\Controllers\RutaCicloController;
 use App\Jobs\GenerarDespachoCiclicoDiario;
 use App\Http\Controllers\PilotoDespachoController;
 use App\Http\Controllers\Mb51ImportController;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Artisan;
@@ -760,6 +762,60 @@ Route::get('clientes/lista', [clienteController::class, 'listaClientes'])
     Route::middleware(['auth'])->group(function () {
         Route::get('/panel', [homeController::class, 'index'])->name('panel.index');
     });
+Route::post('/panel/reporte-cache', function (Request $request) {
+    $ordenes = $request->input('ordenes', []);
+    $fkTienda = session('user_fkTienda');
+    $userId = Auth::id(); // O session('user_id') según como manejes la sesión
+
+    if (empty($ordenes)) {
+        return response()->json([]);
+    }
+
+    // 1. Obtener el centro asociado al usuario actual en la tienda
+    // (Busca el último centro registrado para este técnico en movimientomateriales; 
+    // si lo guardas en la tabla 'users', cámbialo por: Auth::user()->centro)
+    $centroUsuario = DB::table('movimientomateriales')
+        ->where('fkTecnico', $userId)
+        ->where('fkTienda', $fkTienda)
+        ->whereNotNull('CENTRO')
+        ->where('CENTRO', '<>', '')
+        ->orderBy('id', 'desc')
+        ->value('CENTRO');
+
+    // 2. Consultar los expedientes que coinciden con los primeros 8 dígitos de cache_materiales_
+    $resultados = DB::table('expedientetecnico as et')
+        ->leftJoin('movimientomateriales as mm', 'mm.fkExpediente', '=', 'et.id')
+        ->where('et.fkTienda', $fkTienda)
+        ->where(function ($query) use ($ordenes) {
+            foreach ($ordenes as $num8) {
+                $query->orWhere('et.Orden', 'LIKE', $num8 . '%');
+            }
+        })
+        ->select(
+            DB::raw('LEFT(et.Orden, 8) as orden_8'),
+            'et.id as expediente_id',
+            'et.Orden as orden_completa',
+            'et.NOMBRECLIENTE',
+            DB::raw('MAX(mm.CENTRO) as centro')
+        )
+        ->groupBy('et.id', 'et.Orden', 'et.NOMBRECLIENTE')
+        ->get();
+
+    // 3. Evaluar si el centro del usuario hace match con alguno de los centros reportados
+    if (!empty($centroUsuario)) {
+        $coincidenciasCentro = $resultados->filter(function ($item) use ($centroUsuario) {
+            return trim((string)$item->centro) === trim((string)$centroUsuario);
+        });
+
+        // Si hace match, devolver SOLO las órdenes asociadas a ese centro
+        if ($coincidenciasCentro->isNotEmpty()) {
+            $resultados = $coincidenciasCentro;
+        }
+    }
+
+    // Devolver indexado por los 8 dígitos de la orden
+    return response()->json($resultados->keyBy('orden_8'));
+})->name('panel.reporteCache');
 
     Route::post('/plantilla/obtenerplantillas',[tiendaController::class,'obtenerplantillas'])->name('plantilla.plantillas');
     Route::post('/obtener/plantilla', [tiendaController::class, 'obtenerplantillaselect'])->name('plantilla.selectplantilla');

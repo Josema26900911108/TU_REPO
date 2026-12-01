@@ -506,6 +506,102 @@ window.limpiarOrdenesInactivas = function() {
 
     // 2. DESPUÉS ejecutamos la limpieza
     window.limpiarOrdenesInactivas();
+
+    window.cargarReporteCacheLocal = function() {
+    const TRES_DIAS_MS = 3 * 24 * 60 * 60 * 1000;
+    const ahora = Date.now();
+    const resumenOrdenes = {};
+
+    // 1. Extraer solo los primeros 8 números de las claves 'cache_materiales_'
+    for (let i = 0; i < localStorage.length; i++) {
+        const clave = localStorage.key(i);
+        if (!clave || !clave.startsWith('cache_materiales_')) continue;
+
+        const match = clave.match(/^cache_materiales_(\d{8})/);
+        if (!match) continue;
+        const orden8 = match[1]; // Primeros 8 dígitos
+
+        try {
+            const listaMat = JSON.parse(localStorage.getItem(clave)) || [];
+            if (listaMat.length === 0) continue; // Ignorar arreglos vacíos []
+
+            // Calcular tiempo restante leyendo combos_orden_ si existe
+            const dataCombo = JSON.parse(localStorage.getItem('combos_orden_' + orden8)) || {};
+            const restanteMs = TRES_DIAS_MS - (ahora - (dataCombo.actualizadoEn || ahora));
+            const horasRestantes = Math.max(1, Math.round(restanteMs / (1000 * 60 * 60)));
+
+            if (!resumenOrdenes[orden8]) {
+                resumenOrdenes[orden8] = {
+                    orden8: orden8,
+                    items: [],
+                    horasRestantes: horasRestantes
+                };
+            }
+            resumenOrdenes[orden8].items = resumenOrdenes[orden8].items.concat(listaMat);
+        } catch (e) {}
+    }
+
+    const listaOrdenes8 = Object.keys(resumenOrdenes);
+    const tbody = document.getElementById('body-reporte-cache');
+
+    if (listaOrdenes8.length === 0) {
+        document.getElementById('contador-cache').textContent = '0 órdenes';
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No hay órdenes con materiales pendientes en caché.</td></tr>';
+        return;
+    }
+
+    // 2. Enviar las órdenes de 8 dígitos al servidor para filtrar por Centro y fkTienda
+    fetch("{{ route('panel.reporteCache') }}", {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-TOKEN': '{{ csrf_token() }}'
+        },
+        body: JSON.stringify({ ordenes: listaOrdenes8 })
+    })
+    .then(res => res.json())
+    .then(dbInfo => {
+        // Filtramos para renderizar únicamente las órdenes que devolvió el backend
+        const ordenesFiltradas = Object.keys(dbInfo);
+        document.getElementById('contador-cache').textContent = ordenesFiltradas.length + ' órdenes';
+
+        if (ordenesFiltradas.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">No hay órdenes en caché asociadas a tu tienda o centro.</td></tr>';
+            return;
+        }
+
+        let html = '';
+        ordenesFiltradas.forEach(orden8 => {
+            const local = resumenOrdenes[orden8];
+            const bd = dbInfo[orden8];
+
+            const itemsHtml = '<ul class="mb-0 ps-3 small">' + local.items.map(item => 
+                `<li><strong>${item.sku || 'S/SKU'}</strong> - ${item.Descripcion} (Cant: ${item.cantidad}${item.serie && item.serie !== 'N/A' && item.serie !== 'S/N' ? ' | Serie: ' + item.serie : ''})</li>`
+            ).join('') + '</ul>';
+
+            html += `
+                <tr id="fila-cache-${orden8}">
+                    <td class="fw-bold">${orden8}<br><small class="text-muted">${bd.orden_completa || ''}</small></td>
+                    <td>${bd.NOMBRECLIENTE || 'Sin nombre'}<br><small class="badge bg-secondary">Exp: ${bd.expediente_id}</small></td>
+                    <td><span class="badge bg-info text-dark">${bd.centro || 'Sin Centro'}</span></td>
+                    <td>${itemsHtml}</td>
+                    <td><span class="badge bg-warning text-dark">${local.horasRestantes} hrs</span></td>
+                    <td>
+                        <button type="button" class="btn btn-sm btn-outline-danger" onclick="eliminarOrdenManual('${orden8}')" title="Limpiar caché">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </td>
+                </tr>
+            `;
+        });
+        tbody.innerHTML = html;
+    })
+    .catch(() => {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-danger">Error al consultar las órdenes en el servidor.</td></tr>';
+    });
+};
+
+
 </script>
 
 @endpush
