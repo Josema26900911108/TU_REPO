@@ -457,47 +457,52 @@
         }
     };
 
-    window.limpiarOrdenesInactivas = function() {
-        const CINCO_DIAS_MS = 5 * 24 * 60 * 60 * 1000;
-        const ahora = Date.now();
+window.limpiarOrdenesInactivas = function() {
+    const CINCO_DIAS_MS = 5 * 24 * 60 * 60 * 1000;
+    const ahora = Date.now();
+    let eliminados = 0;
 
-        // Revisar todas las órdenes (combos)
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-            const clave = localStorage.key(i);
-            if (!clave) continue;
+    // 1. Revisar todas las órdenes (combos)
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+        const clave = localStorage.key(i);
+        if (!clave) continue;
 
-            if (clave.startsWith('combos_orden_')) {
-                try {
-                    const data = JSON.parse(localStorage.getItem(clave)) || {};
-                    
-                    // Si es un registro viejo sin fecha, le asignamos hoy para darle 5 días de gracia
-                    if (!data.actualizadoEn) {
-                        data.actualizadoEn = ahora;
-                        localStorage.setItem(clave, JSON.stringify(data));
-                    } else if ((ahora - data.actualizadoEn) > CINCO_DIAS_MS) {
-                        // Ya pasaron los 5 días: borrar combos y materiales de esta orden
-                        const numOrden = clave.replace('combos_orden_', '');
-                        localStorage.removeItem(clave);
-                        window.borrarMaterialesDeOrden(numOrden);
-                    }
-                } catch (e) {
+        if (clave.startsWith('combos_orden_')) {
+            try {
+                const data = JSON.parse(localStorage.getItem(clave)) || {};
+                
+                // Si NO tiene fecha (es viejo) O ya pasaron 5 días -> BORRAR AHORA
+                if (!data.actualizadoEn || (ahora - data.actualizadoEn) > CINCO_DIAS_MS) {
+                    const numOrden = clave.replace('combos_orden_', '');
                     localStorage.removeItem(clave);
+                    window.borrarMaterialesDeOrden(numOrden);
+                    eliminados++;
                 }
+            } catch (e) {
+                localStorage.removeItem(clave);
+                eliminados++;
             }
         }
+    }
 
-        // Limpiar materiales viejos que no tienen ningún 'combos_orden_' asociado
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-            const clave = localStorage.key(i);
-            if (clave && clave.startsWith('cache_materiales_')) {
-                const match = clave.match(/^cache_materiales_(\d+)/);
-                const numOrden = match ? match[1] : null;
-                if (!numOrden || !localStorage.getItem('combos_orden_' + numOrden)) {
-                    localStorage.removeItem(clave);
-                }
+    // 2. Limpiar materiales viejos sin orden asociada o vacíos
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+        const clave = localStorage.key(i);
+        if (clave && clave.startsWith('cache_materiales_')) {
+            const valor = localStorage.getItem(clave);
+            const match = clave.match(/^cache_materiales_(\d+)/);
+            const numOrden = match ? match[1] : null;
+
+            if (valor === '[]' || !numOrden || !localStorage.getItem('combos_orden_' + numOrden)) {
+                localStorage.removeItem(clave);
+                eliminados++;
             }
         }
-    };
+    }
+
+    console.log("Limpieza completada. Registros eliminados:", eliminados);
+};
+
 
     // 2. DESPUÉS ejecutamos la limpieza
     window.limpiarOrdenesInactivas();
