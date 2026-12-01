@@ -213,6 +213,7 @@ class PermissionSeeder extends Seeder
             'eliminar-tecnico',
             'ver-bucketOrdenesGeneral',
             'panel-ordenes-pendientes',
+            'panel_ordenes_pendientes_general',
 
             //contrata
             'ver-contrata',

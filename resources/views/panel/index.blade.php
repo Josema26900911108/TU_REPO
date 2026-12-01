@@ -422,7 +422,8 @@
 @endcan
 
     </div>
-@can('panel-ordenes-pendientes')@php
+@can('panel-ordenes-pendientes')
+@php
     $fkTiendaActual = session('user_fkTienda') ?? Auth::user()->fkTienda ?? null;
     $userIdActual   = Auth::id();
     $idTecnico      = null;
@@ -699,6 +700,276 @@
 </div>
 @endcan
 
+@can('panel_ordenes_pendientes_general')
+@php
+    $fkTiendaActual = session('user_fkTienda') ?? Auth::user()->fkTienda ?? null;
+    $userIdActual   = Auth::id();
+    $idTecnico      = null;
+
+    // 1. Buscar si el usuario logueado tiene un perfil de técnico asociado
+    if ($userIdActual) {
+        $idTecnico = \Illuminate\Support\Facades\DB::table('tecnico')
+            ->when($fkTiendaActual, function ($q) use ($fkTiendaActual) {
+                $q->where('fkTienda', $fkTiendaActual);
+            })
+            ->where('fkuser', $userIdActual)
+            ->value('id');
+    }
+
+    // 2. Obtener el centro asociado al técnico (si aplica)
+    $centroUsuario = null;
+    if ($fkTiendaActual && !empty($idTecnico)) {
+        $centroUsuario = \Illuminate\Support\Facades\DB::table('movimientomateriales')
+            ->where('fkTienda', $fkTiendaActual)
+            ->where('ESTATUS', '<>', 'INSTALADO_CERRADO')
+            ->where('ESTATUS', '<>', 'INSTALADO')
+            ->where('Status', '<>', 'A')
+            ->whereNotNull('CENTRO')
+            ->where('CENTRO', '<>', '')
+            ->orderBy('id', 'desc')
+            ->value('CENTRO');
+    }
+
+    // -------------------------------------------------------------------------
+    // FUENTE A: Órdenes en cache_ordenes_pendientes (últimos 3 días)
+    // -------------------------------------------------------------------------
+    $queryCache = \Illuminate\Support\Facades\DB::table('cache_ordenes_pendientes as cop')
+        ->leftJoin('expedientetecnico as et', 'et.id', '=', 'cop.fkExpediente')
+        ->where(function ($q) {
+            $q->whereNotIn('et.ESTATUS', ['C', 'RE', 'B'])
+              ->orWhereNull('et.ESTATUS');
+        })
+        ->when($fkTiendaActual, function ($q) use ($fkTiendaActual) {
+            $q->where('cop.fkTienda', $fkTiendaActual);
+        })
+        ->select(
+            'cop.fkExpediente',
+            'cop.orden_8',
+            'et.Orden as orden_completa',
+            'et.NOMBRECLIENTE',
+            'et.ESTATUS as estatus_expediente',
+            'cop.centro',
+            'cop.items_json',
+            'cop.updated_at',
+            \Illuminate\Support\Facades\DB::raw("'CACHE' as origen")
+        );
+
+    if (!empty($centroUsuario)) {
+        $tieneMatchCentro = (clone $queryCache)->where('cop.centro', $centroUsuario)->exists();
+        if ($tieneMatchCentro) {
+            $queryCache->where('cop.centro', $centroUsuario);
+        }
+    }
+
+    $listaCache = $queryCache->orderBy('cop.updated_at', 'desc')->get();
+
+    // -------------------------------------------------------------------------
+    // FUENTE B: Expedientes en Estatus 'S' o 'I' con movimientos en movimientomateriales
+    // -------------------------------------------------------------------------
+    $idsYaEnCache = $listaCache->pluck('fkExpediente')->filter()->toArray();
+
+    $queryMovimientos = \Illuminate\Support\Facades\DB::table('expedientetecnico as et')
+        ->join('movimientomateriales as mm', 'mm.fkExpediente', '=', 'et.id')
+        ->leftJoin('treematerialescategoria as tmc', 'tmc.sku', '=', 'mm.SKU')
+        ->whereIn('et.ESTATUS', ['S', 'I'])
+        ->where('mm.Status', '<>', 'A')
+        ->when($fkTiendaActual, function ($q) use ($fkTiendaActual) {
+            $q->where('et.fkTienda', $fkTiendaActual);
+        })
+        
+        ->when(!empty($idsYaEnCache), function ($q) use ($idsYaEnCache) {
+            $q->whereNotIn('et.id', $idsYaEnCache);
+        });
+
+    if (!empty($centroUsuario)) {
+        $tieneMatchMov = (clone $queryMovimientos)->where('mm.CENTRO', $centroUsuario)->exists();
+        if ($tieneMatchMov) {
+            $queryMovimientos->where('mm.CENTRO', $centroUsuario);
+        }
+    }
+
+    $filasMovimientos = $queryMovimientos->select(
+            'et.id as fkExpediente',
+            'et.Orden as orden_completa',
+            'et.NOMBRECLIENTE',
+            'et.ESTATUS as estatus_expediente',
+            'mm.CENTRO as centro',
+            'mm.SKU as sku',
+            'tmc.nombre as Descripcion',
+            'mm.cantidad',
+            'mm.serie',
+            'mm.updated_at'
+        )
+        ->orderBy('mm.updated_at', 'desc')
+        ->get();
+
+    // Agrupar Fuente B por fkExpediente para darle la misma estructura que Fuente A
+    $listaMovimientos = $filasMovimientos->groupBy('fkExpediente')->map(function ($filas) {
+        $primera = $filas->first();
+        preg_match('/^(\d{8})/', $primera->orden_completa ?? '', $matches);
+        $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $primera->orden_completa ?? ''), 0, 8);
+
+        $items = $filas->map(function ($f) {
+            return [
+                'sku'         => $f->sku,
+                'Descripcion' => $f->Descripcion ?? 'Material',
+                'cantidad'    => $f->cantidad ?? 1,
+                'serie'       => $f->serie ?? 'N/A',
+            ];
+        })->values()->toArray();
+
+        return (object) [
+            'fkExpediente'       => $primera->fkExpediente,
+            'orden_8'            => $orden8,
+            'orden_completa'     => $primera->orden_completa,
+            'NOMBRECLIENTE'      => $primera->NOMBRECLIENTE,
+            'estatus_expediente' => $primera->estatus_expediente,
+            'centro'             => $primera->centro,
+            'items_json'         => json_encode($items),
+            'updated_at'         => $primera->updated_at,
+            'origen'             => 'MOVIMIENTOS',
+        ];
+    })->values();
+
+    // Unificar ambas listas
+    $ordenesPendientes = $listaCache->concat($listaMovimientos)->sortByDesc('updated_at')->values();
+@endphp
+
+
+
+<!-- TARJETA RESUMEN DE ÓRDENES PENDIENTES -->
+<div class="col-xl-3 col-md-6">
+    <div class="card shadow-sm border-0 mb-4" style="background: linear-gradient(45deg, #ff6b6b, #f06595); color: #fff; cursor: pointer;" data-bs-toggle="modal" data-bs-target="#modalOrdenesPendientes">
+        <div class="card-body">
+            <div class="row align-items-center">
+                <div class="col-3">
+                    <i class="fa-solid fa-clipboard-list fa-2x opacity-75"></i>
+                </div>
+                <div class="col-9 text-end">
+                    <div class="text-white-50 small text-uppercase fw-bold">
+                        Órdenes Pendientes
+                        @if(!empty($centroUsuario))
+                            ({{ $centroUsuario }})
+                        @endif
+                    </div>
+                    <h2 class="fw-bold mb-0">{{ $ordenesPendientes->count() }}</h2>
+                </div>
+            </div>
+        </div>
+        <div class="card-footer d-flex align-items-center justify-content-between border-0" style="background: rgba(0,0,0,0.1);">
+            <a class="small text-white stretched-link text-decoration-none" href="javascript:void(0)" data-bs-toggle="modal" data-bs-target="#modalOrdenesPendientes">
+                Ver Resumen
+            </a>
+            <div class="small text-white"><i class="fas fa-angle-right"></i></div>
+        </div>
+    </div>
+</div>
+
+<!-- MODAL RESUMEN DE ÓRDENES PENDIENTES -->
+<div class="modal fade" id="modalOrdenesPendientes" tabindex="-1" aria-labelledby="modalOrdenesPendientesLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content border-0 shadow">
+            <div class="modal-header bg-dark text-white">
+                <h5 class="modal-title" id="modalOrdenesPendientesLabel">
+                    <i class="fa-solid fa-clipboard-list me-2 text-warning"></i>
+                    Resumen de Órdenes con Materiales Pendientes (Máx. 3 días)
+                    @if(!empty($centroUsuario))
+                        <span class="badge bg-info text-dark ms-2">Centro: {{ $centroUsuario }}</span>
+                    @else
+                        <span class="badge bg-secondary ms-2">Vista General Tienda</span>
+                    @endif
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+            </div>
+            <div class="modal-body">
+                <div class="table-responsive">
+                    <table class="table table-bordered table-hover align-middle mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Orden (8 dígitos)</th>
+                                <th>Cliente / Expediente</th>
+                                <th>Centro</th>
+                                <th>Ítems Registrados</th>
+                                <th>Tiempo Restante</th>
+                                <th class="text-center">Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse($ordenesPendientes as $pendiente)
+                                @php
+                                    $items = json_decode($pendiente->items_json, true) ?? [];
+                                    $expiraEn = \Carbon\Carbon::parse($pendiente->updated_at)->addDays(3);
+                                    $horasRestantes = max(1, now()->diffInHours($expiraEn, false));
+                                @endphp
+                                <tr>
+                                    <td class="fw-bold">
+                                        {{ $pendiente->orden_8 }}
+                                        <br><small class="text-muted">{{ $pendiente->orden_completa ?? '' }}</small>
+                                    </td>
+<td>
+    {{ $pendiente->NOMBRECLIENTE ?? 'Sin cliente' }}
+    <br>
+    <small class="badge bg-secondary">Exp: {{ $pendiente->fkExpediente ?? 'N/A' }}</small>
+    @if(!empty($pendiente->estatus_expediente))
+        <small class="badge bg-primary">Est: {{ $pendiente->estatus_expediente }}</small>
+    @endif
+    @if(($pendiente->origen ?? '') === 'MOVIMIENTOS')
+        <small class="badge bg-success">En Movimientos</small>
+    @else
+        <small class="badge bg-dark">En Caché</small>
+    @endif
+</td>
+
+                                    <td>
+                                        <span class="badge bg-info text-dark">{{ $pendiente->centro ?? 'Sin Centro' }}</span>
+                                    </td>
+                                    <td>
+                                        <ul class="mb-0 ps-3 small">
+                                            @foreach($items as $item)
+                                                <li>
+                                                    <strong>{{ $item['sku'] ?? 'S/SKU' }}</strong> - {{ $item['Descripcion'] ?? '' }} 
+                                                    (Cant: {{ $item['cantidad'] ?? 0 }}
+                                                    @if(!empty($item['serie']) && !in_array($item['serie'], ['N/A', 'S/N']))
+                                                        | Serie: {{ $item['serie'] }}
+                                                    @endif)
+                                                </li>
+                                            @endforeach
+                                        </ul>
+                                    </td>
+                                    <td>
+                                        <span class="badge bg-warning text-dark">{{ $horasRestantes }} hrs</span>
+                                        <br><small class="text-muted">Act: {{ \Carbon\Carbon::parse($pendiente->updated_at)->format('d/m H:i') }}</small>
+                                    </td>
+                                    <td class="text-center">
+                                        @if(!empty($pendiente->fkExpediente))
+                                            <a href="{{ url('/buckettecnicoconstruccion/' . $pendiente->fkExpediente) }}" class="btn btn-sm btn-primary">
+                                                <i class="fa-solid fa-arrow-up-right-from-square me-1"></i> Abrir Orden
+                                            </a>
+                                        @else
+                                            <a href="{{ route('tecnico.buckettecnico') }}" class="btn btn-sm btn-secondary">
+                                                <i class="fa-solid fa-folder-open me-1"></i> Ir a Bucket
+                                            </a>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr>
+                                    <td colspan="6" class="text-center text-muted py-4">
+                                        No hay órdenes pendientes de cierre en los últimos 3 días.
+                                    </td>
+                                </tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer bg-light">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cerrar</button>
+            </div>
+        </div>
+    </div>
+</div>
+@endcan
 </div>
 @endsection
 
