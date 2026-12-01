@@ -422,28 +422,29 @@
 @endcan
 
     </div>
-@can('panel-ordenes-pendientes')
-@php
+@can('panel-ordenes-pendientes')@php
     $fkTiendaActual = session('user_fkTienda') ?? Auth::user()->fkTienda ?? null;
-    $userIdActual   = Auth::user();
+    $userIdActual   = Auth::id();
+    $idTecnico      = null;
 
-
-    if (Auth::user()) {
-       $idTecnico = \Illuminate\Support\Facades\DB::table('tecnico')
-            ->where('fkTienda', $fkTiendaActual)
-            ->where('fkuser', Auth::user())
+    // 1. Buscar si el usuario logueado tiene un perfil de técnico asociado
+    if ($userIdActual) {
+        $idTecnico = \Illuminate\Support\Facades\DB::table('tecnico')
+            ->when($fkTiendaActual, function ($q) use ($fkTiendaActual) {
+                $q->where('fkTienda', $fkTiendaActual);
+            })
+            ->where('fkuser', $userIdActual)
             ->value('id');
     }
 
-
-    // 2. Obtener el centro asociado al usuario actual (si es técnico)
+    // 2. Obtener el centro asociado al técnico (si aplica)
     $centroUsuario = null;
-    if ($fkTiendaActual && $userIdActual) {
+    if ($fkTiendaActual && !empty($idTecnico)) {
         $centroUsuario = \Illuminate\Support\Facades\DB::table('movimientomateriales')
             ->where('fkTecnico', $idTecnico)
             ->where('fkTienda', $fkTiendaActual)
             ->where('ESTATUS', '<>', 'INSTALADO_CERRADO')
-            ->where('ESTATUS', '<>','INSTALADO')
+            ->where('ESTATUS', '<>', 'INSTALADO')
             ->where('Status', '<>', 'A')
             ->whereNotNull('CENTRO')
             ->where('CENTRO', '<>', '')
@@ -456,25 +457,28 @@
     // -------------------------------------------------------------------------
     $queryCache = \Illuminate\Support\Facades\DB::table('cache_ordenes_pendientes as cop')
         ->leftJoin('expedientetecnico as et', 'et.id', '=', 'cop.fkExpediente')
-        ->where('et.ESTATUS', '<>', 'C')
-        ->where('et.ESTATUS', '<>', 'RE')
-        ->where('et.ESTATUS', '<>', 'B')
-        ->where('et.fkTecnico', $idTecnico)
+        ->where(function ($q) {
+            $q->whereNotIn('et.ESTATUS', ['C', 'RE', 'B'])
+              ->orWhereNull('et.ESTATUS');
+        })
+        ->when($fkTiendaActual, function ($q) use ($fkTiendaActual) {
+            $q->where('cop.fkTienda', $fkTiendaActual);
+        })
+        ->when(!empty($idTecnico), function ($q) use ($idTecnico) {
+            // Si es técnico, ve solo sus órdenes; si es administrativo ($idTecnico == null), ve todas
+            $q->where('et.fkTecnico', $idTecnico);
+        })
         ->select(
             'cop.fkExpediente',
             'cop.orden_8',
             'et.Orden as orden_completa',
             'et.NOMBRECLIENTE',
-            'et.Estatus as estatus_expediente',
+            'et.ESTATUS as estatus_expediente',
             'cop.centro',
             'cop.items_json',
             'cop.updated_at',
             \Illuminate\Support\Facades\DB::raw("'CACHE' as origen")
         );
-
-    if ($fkTiendaActual) {
-        $queryCache->where('cop.fkTienda', $fkTiendaActual);
-    }
 
     if (!empty($centroUsuario)) {
         $tieneMatchCentro = (clone $queryCache)->where('cop.centro', $centroUsuario)->exists();
@@ -486,29 +490,37 @@
     $listaCache = $queryCache->orderBy('cop.updated_at', 'desc')->get();
 
     // -------------------------------------------------------------------------
-    // FUENTE B: Expedientes en Estatus 'S' o 'I' con movimientos reales en movimientomateriales
+    // FUENTE B: Expedientes en Estatus 'S' o 'I' con movimientos en movimientomateriales
     // -------------------------------------------------------------------------
     $idsYaEnCache = $listaCache->pluck('fkExpediente')->filter()->toArray();
 
     $queryMovimientos = \Illuminate\Support\Facades\DB::table('expedientetecnico as et')
         ->join('movimientomateriales as mm', 'mm.fkExpediente', '=', 'et.id')
         ->leftJoin('treematerialescategoria as tmc', 'tmc.sku', '=', 'mm.SKU')
-        ->whereIn('et.Estatus', ['S', 'I']) // Ajusta el nombre exacto de la columna si es 'Status'
+        ->whereIn('et.ESTATUS', ['S', 'I'])
+        ->where('mm.Status', '<>', 'A')
         ->when($fkTiendaActual, function ($q) use ($fkTiendaActual) {
             $q->where('et.fkTienda', $fkTiendaActual);
         })
+        ->when(!empty($idTecnico), function ($q) use ($idTecnico) {
+            $q->where('et.fkTecnico', $idTecnico);
+        })
         ->when(!empty($idsYaEnCache), function ($q) use ($idsYaEnCache) {
             $q->whereNotIn('et.id', $idsYaEnCache);
-        })
-        ->when(!empty($centroUsuario), function ($q) use ($centroUsuario) {
-            // Si es técnico con centro asignado, filtrar por su centro
-            $q->where('mm.CENTRO', $centroUsuario);
-        })
-        ->select(
+        });
+
+    if (!empty($centroUsuario)) {
+        $tieneMatchMov = (clone $queryMovimientos)->where('mm.CENTRO', $centroUsuario)->exists();
+        if ($tieneMatchMov) {
+            $queryMovimientos->where('mm.CENTRO', $centroUsuario);
+        }
+    }
+
+    $filasMovimientos = $queryMovimientos->select(
             'et.id as fkExpediente',
             'et.Orden as orden_completa',
             'et.NOMBRECLIENTE',
-            'et.Estatus as estatus_expediente',
+            'et.ESTATUS as estatus_expediente',
             'mm.CENTRO as centro',
             'mm.SKU as sku',
             'tmc.nombre as Descripcion',
@@ -520,7 +532,7 @@
         ->get();
 
     // Agrupar Fuente B por fkExpediente para darle la misma estructura que Fuente A
-    $listaMovimientos = $queryMovimientos->groupBy('fkExpediente')->map(function ($filas) {
+    $listaMovimientos = $filasMovimientos->groupBy('fkExpediente')->map(function ($filas) {
         $primera = $filas->first();
         preg_match('/^(\d{8})/', $primera->orden_completa ?? '', $matches);
         $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $primera->orden_completa ?? ''), 0, 8);
@@ -550,6 +562,7 @@
     // Unificar ambas listas
     $ordenesPendientes = $listaCache->concat($listaMovimientos)->sortByDesc('updated_at')->values();
 @endphp
+
 
 
 <!-- TARJETA RESUMEN DE ÓRDENES PENDIENTES -->
