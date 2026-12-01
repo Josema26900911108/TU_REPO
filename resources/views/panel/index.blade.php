@@ -458,6 +458,7 @@
         ->where('et.ESTATUS', '<>', 'C')
         ->where('et.ESTATUS', '<>', 'RE')
         ->where('et.ESTATUS', '<>', 'B')
+        ->where('et.fkTecnico', $userIdActual)
         ->select(
             'cop.fkExpediente',
             'cop.orden_8',
