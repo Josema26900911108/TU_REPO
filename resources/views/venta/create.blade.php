@@ -83,6 +83,7 @@
     @foreach($productos as $producto)
         <option value="{{ $producto->id }}"
                 data-stock="{{ $producto->stock }}"
+                data-img="{{ $producto->imagen }}"
                 data-precio="{{ $producto->precio_venta }}" 
                 data-lote="{{ $producto->numero_lote ?? 'N/A' }}"
                 data-vence="{{ $producto->fecha_vencimiento ?? 'N/A' }}"
@@ -410,7 +411,7 @@
 // Variable global para almacenar la cantidad manual interceptada
 let cantidadManualTemporal = null;
 let lastInputTime = Date.now();
-
+let guardandoVenta = false;
     //Constantes
     const impuesto = 12;
 
@@ -550,7 +551,7 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
             return;
         }
 
-        let imagen = selected.dataset.img; // ya no será undefined
+        let imagen = selected.dataset.img || 'sin-imagen.png';
         let detalle = selected.dataset.detalle;
         let ruta = "/storage/productos/" + imagen;
 
@@ -605,7 +606,7 @@ $('#searchproducto').on('input', function () {
                             <td>${producto.codigo}</td>
                             <td>${producto.nombre}</td>
                             <td>${producto.stock}</td>
-                            <td>${producto.descripcion}</td>
+                            <td>${escapeHtml(producto.descripcion)}</td>
                             <td>
 <button type="button"
         class="btn btn-sm btn-primary seleccionar-producto"
@@ -639,6 +640,13 @@ $('#searchproducto').on('input', function () {
     });
 
 });
+
+function escapeHtml(text) {
+
+    return $('<div>')
+        .text(text)
+        .html();
+}
 
         $(document).on('keydown', '.bs-searchbox input', function(event) {
     if (event.keyCode === 13) { // 13 = Enter
@@ -904,7 +912,18 @@ if (comprobanteId) {
     }
 
     $('#guardar').on('click', function(e) {
+    
+
+        if (guardandoVenta) {
+        return;
+    }
+
+    guardandoVenta = true;
+
+    $(this).prop('disabled', true);
+
     e.preventDefault();
+
 
     let formElement = document.getElementById('formVenta');
     let formData = new FormData(formElement);
@@ -928,6 +947,7 @@ if (comprobanteId) {
             });
         },
         success: function(res) {
+            guardandoVenta = false;
             Swal.fire('¡Éxito!', res.success, 'success')
                 .then(() => location.href = "{{ route('ventas.index') }}");
         },
@@ -1020,7 +1040,7 @@ function agregarProducto(e) {
     }
 
     // 2. Buscar si el ID ya existe en el carrito
-    let indexExiste = producto.indexOf(idProducto);
+    let indexExiste = producto.indexOf(productoKey(idProducto));
 
     if (indexExiste !== -1) {
         let nuevaCantidadTotal = parseInt(Cantidad[indexExiste], 10) + cantNum;
@@ -1035,7 +1055,7 @@ function agregarProducto(e) {
             return false;
         }
         // Insertar registro nuevo
-        producto.push(idProducto);
+        producto.push(productoKey(idProducto));
         nombre.push(nameProducto);
         Cantidad.push(cantNum);
         precioventa.push(precioBase);
@@ -1162,7 +1182,7 @@ function agregarProductoScanner(sku, cantidadAñadir) {
                     }
 
                     // Lo insertamos como una fila nueva desde cero
-                    producto.push(idProducto);
+                    producto.push(productoKey(idProducto));
                     nombre.push(nameProducto.split(' - ')[0].trim());
                     Cantidad.push(cantidadAñadir);
                     precioventa.push(precioVentaBase);
@@ -1328,6 +1348,9 @@ function recalcularYRedibujarVenta() {
     disableButtons();
 }
 
+function productoKey(id) {
+    return String(id).trim();
+}
 
 function agregarProductoScannerCam(sku) {
     if (!sku) return;
@@ -1426,10 +1449,20 @@ function eliminarProducto(indice) {
     recalcularYRedibujarVenta();
 }
 
+function limpiarVentaCompleta() {
 
+    promocionesAceptadas = {};
+
+    producto = [];
+    nombre = [];
+    Cantidad = [];
+    subtotal = [];
+    Descuento = [];
+}
     function cancelarVenta() {
         //Elimar el tbody de la tabla
         $('#tabla_detalle_tbody').empty();
+        promocionesAceptadas = {};
 
         //Añadir una nueva fila a la tabla
         let fila = '<tr>' +
@@ -1649,9 +1682,19 @@ function iniciarScanner(tipo = "barra") {
         },
 
         (error) => {
-            // ignorar errores
+                console.error(err);
+
+    escaneando = false;
+
+    scanner = null;
         }
-    );
+    ).catch(err => {
+
+    escaneando = false;
+
+    scanner = null;
+
+});
 }
 
 function StopScanner() {

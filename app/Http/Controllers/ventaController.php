@@ -989,6 +989,12 @@ private function descontarLotesConTrazabilidad($ventaId, $productoId, $cantidadA
 
     $posicion = 1;
     $restante = $cantidadOriginal;
+    
+Log::info([
+    'producto' => $producto->nombre,
+    'cantidadSolicitada' => $cantidadOriginal,
+    'stockProducto' => $producto->stock,
+]);
 
     foreach ($lotes as $lote) {
         if ($restante <= 0) break;
@@ -1026,7 +1032,18 @@ private function descontarLotesConTrazabilidad($ventaId, $productoId, $cantidadA
 
         $restante -= $cantidadTomada;
         $posicion++;
+
+        Log::info([
+    'lote' => $lote->id,
+    'existenciaLote' => $lote->cantidad,
+    'restanteAntes' => $restante
+]);
     }
+    
+    Log::info([
+    'cantidadTomada' => $cantidadTomada,
+    'restanteDespues' => ($restante - $cantidadTomada)
+]);
 
     if ($restante > 0) {
         throw new \Exception("Stock insuficiente en lotes para: {$producto->nombre}. Faltan: {$restante}");

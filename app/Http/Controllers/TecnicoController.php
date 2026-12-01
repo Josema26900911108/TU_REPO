@@ -4551,7 +4551,7 @@ public function importarInvTecnico(Request $request)
                     ->where('fkTecnico', $idOrigen)
                     ->update([
                         'ESTATUS' => 'TRASLADADO',
-                        'Status' => 'I',
+                        'Status' => 'T',
                         'updated_at' => $ahora
                     ]);
             }

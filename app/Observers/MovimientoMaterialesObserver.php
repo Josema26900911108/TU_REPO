@@ -63,18 +63,15 @@ public function creating(MovimientoMateriales $movimiento)
         }
 
         // 2. LÓGICA PARA PERECEDEROS / LOTES
-        elseif ($producto->perecedero == 1) {
-            if (is_null($movimiento->fkLotes)) {
-                $lote = Lotesalarma::where('producto_id', $producto->id)
-                    ->where('cantidad', '>=', $movimiento->cantidad)
-                    ->where('estado', 'disponible')
-                    ->orderBy('fecha_vencimiento', 'asc')
-                    ->first();
+            elseif ($producto->perecedero == 1) {
 
-                if (!$lote) throw new \Exception("No hay lote disponible para: {$producto->nombre}");
-                $movimiento->fkLotes = $lote->id;
+                if (is_null($movimiento->fkLotes)) {
+
+                    throw new \Exception(
+                        "Movimiento de producto perecedero sin lote asignado."
+                    );
+                }
             }
-        }
 
         // 3. LÓGICA PARA MISCELÁNEOS
         else {
