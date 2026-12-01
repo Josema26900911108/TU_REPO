@@ -458,7 +458,7 @@
     };
 
 window.limpiarOrdenesInactivas = function() {
-    const CINCO_DIAS_MS = 5 * 24 * 60 * 60 * 1000;
+    const TRES_DIAS_MS = 3 * 24 * 60 * 60 * 1000; // 259,200,000 ms (3 días)
     const ahora = Date.now();
     let eliminados = 0;
 
@@ -471,8 +471,8 @@ window.limpiarOrdenesInactivas = function() {
             try {
                 const data = JSON.parse(localStorage.getItem(clave)) || {};
                 
-                // Si NO tiene fecha (es viejo) O ya pasaron 5 días -> BORRAR AHORA
-                if (!data.actualizadoEn || (ahora - data.actualizadoEn) > CINCO_DIAS_MS) {
+                // Si no tiene fecha o ya pasaron 3 días sin movimiento -> BORRAR
+                if (!data.actualizadoEn || (ahora - data.actualizadoEn) > TRES_DIAS_MS) {
                     const numOrden = clave.replace('combos_orden_', '');
                     localStorage.removeItem(clave);
                     window.borrarMaterialesDeOrden(numOrden);
@@ -491,7 +491,7 @@ window.limpiarOrdenesInactivas = function() {
         if (clave && clave.startsWith('cache_materiales_')) {
             const valor = localStorage.getItem(clave);
             const match = clave.match(/^cache_materiales_(\d+)/);
-            const numOrden = match ? match[1] : null;
+            const numOrden = match ? match : null;
 
             if (valor === '[]' || !numOrden || !localStorage.getItem('combos_orden_' + numOrden)) {
                 localStorage.removeItem(clave);
@@ -500,7 +500,7 @@ window.limpiarOrdenesInactivas = function() {
         }
     }
 
-    console.log("Limpieza completada. Registros eliminados:", eliminados);
+    console.log("Limpieza completada (límite 3 días). Registros eliminados:", eliminados);
 };
 
 
