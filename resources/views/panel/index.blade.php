@@ -499,7 +499,7 @@
         ->join('movimientomateriales as mm', 'mm.fkExpediente', '=', 'et.id')
         ->leftJoin('treematerialescategoria as tmc', 'tmc.sku', '=', 'mm.SKU')
         ->whereIn('et.ESTATUS', ['S', 'I'])
-        ->where('mm', '<>', 'INSTALADO')
+        ->where('mm.ESTATUS', '<>', 'INSTALADO')
         ->where('mm.ESTATUS', '<>', 'INSTALADO_CERRADO')
         ->where('mm.Status', '<>', 'A')
         ->when($fkTiendaActual, function ($q) use ($fkTiendaActual) {
