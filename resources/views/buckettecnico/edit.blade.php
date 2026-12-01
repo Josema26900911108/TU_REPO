@@ -1929,8 +1929,14 @@ function actualizarSoloTablaMateriales() {
                 allItems.push(material); 
             });
             
-            // 3. Sobreescribimos el almacenamiento local garantizando la persistencia de datos limpios
+                        // 3. Sobreescribimos el almacenamiento local garantizando la persistencia de datos limpios
             localStorage.setItem(llaveCache, JSON.stringify(allItems)); 
+
+            // Actualizamos la marca de tiempo de la orden para evitar que caduque en 5 días
+            let datosOrden = JSON.parse(localStorage.getItem(window.CLAVE_CACHE_COMBOS)) || {};
+            datosOrden.actualizadoEn = Date.now();
+            localStorage.setItem(window.CLAVE_CACHE_COMBOS, JSON.stringify(datosOrden));
+
 
             console.log("Caché local sincronizada con éxito. Procediendo a recargar ventana...");
 
@@ -2596,6 +2602,8 @@ let signaturePad;
 
 $(document).ready(function() {
 
+    window.limpiarOrdenesInactivas();
+
     $('.selectpicker').selectpicker();
 
         $('#categoriafoto').on('shown.bs.select', function () {
@@ -3228,6 +3236,67 @@ window.guardarSeleccionActualTecnologia = function() {
         console.error("Error guardando tecnología:", error);
     }
 };
+
+window.refrescarActividadOrden = function() {
+    try {
+        if (!window.CLAVE_CACHE_COMBOS) return;
+        var datos = JSON.parse(localStorage.getItem(window.CLAVE_CACHE_COMBOS)) || {};
+        datos.actualizadoEn = Date.now();
+        localStorage.setItem(window.CLAVE_CACHE_COMBOS, JSON.stringify(datos));
+    } catch (e) {
+        console.error("Error actualizando timestamp de la orden:", e);
+    }
+};
+
+window.guardarEnStorageSeguro = function(clave, valorString) {
+    try {
+        localStorage.setItem(clave, valorString);
+    } catch (e) {
+        // Si el error es por falta de espacio (QuotaExceededError)
+        if (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED') {
+            console.warn("Memoria llena. Eliminando órdenes antiguas para liberar espacio...");
+            window.liberarEspacioEmergencia();
+            
+            // Reintentar guardar una vez liberado el espacio
+            try {
+                localStorage.setItem(clave, valorString);
+            } catch (e2) {
+                console.error("El registro actual es demasiado pesado para localStorage:", e2);
+            }
+        }
+    }
+};
+
+window.liberarEspacioEmergencia = function() {
+    var ordenes = [];
+    // Buscar todas las órdenes y ordenarlas de la más vieja a la más reciente
+    for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.startsWith('combos_orden_')) {
+            var data = JSON.parse(localStorage.getItem(k)) || {};
+            ordenes.push({
+                numero: k.replace('combos_orden_', ''),
+                fecha: data.actualizadoEn || 0
+            });
+        }
+    }
+    
+    // Ordenar ascendente (las más viejas primero)
+    ordenes.sort(function(a, b) { return a.fecha - b.fecha; });
+
+    // Borrar la mitad más antigua de las órdenes almacenadas
+    var cantidadABorrar = Math.ceil(ordenes.length / 2);
+    for (var j = 0; j < cantidadABorrar; j++) {
+        var num = ordenes[j].numero;
+        for (var idx = localStorage.length - 1; idx >= 0; idx--) {
+            var key = localStorage.key(idx);
+            if (key && (key === 'combos_orden_' + num || key.startsWith('cache_materiales_' + num))) {
+                localStorage.removeItem(key);
+            }
+        }
+    }
+};
+
 
 // Guardar de forma aislada la Mano de Obra
 window.guardarSeleccionActualManoObra = function() {
