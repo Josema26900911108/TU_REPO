@@ -51,6 +51,7 @@ use App\Http\Controllers\permisoController;
 use App\Http\Controllers\tiendaController;
 use App\Http\Controllers\TreematerialescategoriaController;
 use App\Http\Controllers\usuariotiendaController;
+
 use App\Http\Controllers\ReglaPrecioController;
 use App\Models\Arbmanoobra;
 use App\Models\ArqueoCaja;
@@ -67,6 +68,7 @@ use App\Models\Persona;
 use App\Models\Tecnico;
 use App\Models\Tienda;
 use App\Models\User;
+use App\Models\CacheOrdenPendiente;
 use App\Notifications\LoteVencimientoNotification;
 use Barryvdh\DomPDF\Facade as PDF;
 use App\Models\ReglaPrecio;
@@ -816,6 +818,52 @@ Route::post('/panel/reporte-cache', function (Request $request) {
     // Devolver indexado por los 8 dígitos de la orden
     return response()->json($resultados->keyBy('orden_8'));
 })->name('panel.reporteCache');
+
+Route::post('/tecnico/sincronizar-cache-pendiente', function (Request $request) {
+    $ordenCompleta = $request->input('orden');
+    $fkExpediente  = $request->input('fkExpediente');
+    $items         = $request->input('items', []);
+    $fkTienda      = session('user_fkTienda');
+
+    preg_match('/^(\d{8})/', $ordenCompleta, $matches);
+    $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $ordenCompleta), 0, 8);
+
+    if (empty($orden8)) {
+        return response()->json(['ok' => false], 400);
+    }
+
+    // Si el técnico dejó la lista en 0 ítems, borramos la orden de pendientes
+    if (empty($items)) {
+        CacheOrdenPendiente::where('orden_8', $orden8)
+            ->where('fkTienda', $fkTienda)
+            ->delete();
+
+        return response()->json(['ok' => true, 'accion' => 'eliminado']);
+    }
+
+    // Buscar el CENTRO del expediente o del técnico
+    $centro = DB::table('movimientomateriales')
+        ->where('fkExpediente', $fkExpediente)
+        ->whereNotNull('CENTRO')
+        ->where('CENTRO', '<>', '')
+        ->orderBy('id', 'desc')
+        ->value('CENTRO');
+
+    CacheOrdenPendiente::updateOrCreate(
+        [
+            'orden_8'  => $orden8,
+            'fkTienda' => $fkTienda,
+        ],
+        [
+            'fkExpediente' => $fkExpediente,
+            'centro'       => $centro,
+            'fkTecnico'    => Auth::id(),
+            'items_json'   => $items,
+        ]
+    );
+
+    return response()->json(['ok' => true, 'accion' => 'sincronizado']);
+})->name('tecnico.sincronizar.cache');
 
     Route::post('/plantilla/obtenerplantillas',[tiendaController::class,'obtenerplantillas'])->name('plantilla.plantillas');
     Route::post('/obtener/plantilla', [tiendaController::class, 'obtenerplantillaselect'])->name('plantilla.selectplantilla');

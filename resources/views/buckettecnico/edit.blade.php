@@ -711,6 +711,10 @@
         @endphp
     </ol>
 
+    <button type="button" class="btn btn-warning btn-sm" onclick="recuperarCacheDesdeServidor()">
+    <i class="fa-solid fa-cloud-arrow-down me-1"></i> Recuperar Materiales del Servidor
+</button>
+
         <!-- Menú Contextual -->
     <ul id="contextMenu" class="dropdown-menu">
         <li><a href="#" id="editNode">Editar</a></li>
@@ -1875,12 +1879,13 @@ toggleGaleriaFotos();
     let stream;
     let itemsEliminados = []; // Arreglo para registrar los IDs que el backend debe borrar
 
+// Botón 1: Tu botón original (Fuerza lectura de movimientomateriales)
 $('#btnLimpiarSincronizar').click(function(e) {
     e.preventDefault();
     
     Swal.fire({
         title: '¿Re-sincronizar datos?',
-        text: "Se limpiará la memoria local del navegador para descargar la información más reciente del servidor.",
+        text: "Se limpiará la memoria local del navegador para descargar la información oficial de movimientos del servidor.",
         icon: 'info',
         showCancelButton: true,
         confirmButtonColor: '#3085d6',
@@ -1889,31 +1894,59 @@ $('#btnLimpiarSincronizar').click(function(e) {
         cancelButtonText: 'Cancelar'
     }).then((result) => {
         if (result.isConfirmed) {
-            // Mostramos un loader estético para que el usuario sepa que se está conectando a la nube
             Swal.showLoading();
-            
-            // Disparamos la actualización secuencial
-            actualizarSoloTablaMateriales();      
+            actualizarSoloTablaMateriales('movimientos');      
         }
     });
 });
 
+// Botón 2: El botón nuevo (Recupera el avance guardado en cache_ordenes_pendientes tras >3 días)
+window.recuperarCacheDesdeServidor = function() {
+    Swal.fire({
+        title: '¿Recuperar avance respaldado?',
+        text: 'Se restaurarán los materiales pendientes guardados en el respaldo del servidor.',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonColor: '#0d6efd',
+        cancelButtonColor: '#6c757d',
+        confirmButtonText: 'Sí, recuperar',
+        cancelButtonText: 'Cancelar'
+    }).then((result) => {
+        if (result.isConfirmed) {
+            Swal.showLoading();
+            actualizarSoloTablaMateriales('cache_bd');
+        }
+    });
+};
 
-
-
-function actualizarSoloTablaMateriales() {
+// Función unificada que recibe el modo ('movimientos' o 'cache_bd')
+function actualizarSoloTablaMateriales(modo = 'movimientos') {
     let id = "{{ $id3 ?? 0 }}"; 
     
     $.ajax({
         url: "{{ route('inventariolistadetalles') }}", 
         method: 'GET', 
-        data: { parametros: id }, 
+        data: { 
+            parametros: id,
+            modo: modo // 'movimientos' o 'cache_bd'
+        }, 
         success: function(response) { 
-            // 1. Limpiamos las variables globales de control de la pantalla
+            Swal.close();
+
+            if (!Array.isArray(response) || response.length === 0) {
+                if (modo === 'cache_bd') {
+                    Swal.fire({
+                        icon: 'info',
+                        title: 'Sin respaldo disponible',
+                        text: 'No se encontró ningún avance guardado en la caché del servidor para esta orden.'
+                    });
+                    return; // No borra ni recarga si no había respaldo
+                }
+            }
+
             allItems = []; 
             let idsProcesados = {}; 
             
-            // 2. Procesamos el mapeo de los datos frescos devueltos por la base de datos
             response.forEach(function(material, index) { 
                 if (idsProcesados[material.id]) return; 
                 idsProcesados[material.id] = true; 
@@ -1929,29 +1962,20 @@ function actualizarSoloTablaMateriales() {
                 allItems.push(material); 
             });
             
-                        // 3. Sobreescribimos el almacenamiento local garantizando la persistencia de datos limpios
             localStorage.setItem(llaveCache, JSON.stringify(allItems)); 
 
-            // Actualizamos la marca de tiempo de la orden para evitar que caduque en 5 días
             let datosOrden = JSON.parse(localStorage.getItem(window.CLAVE_CACHE_COMBOS)) || {};
             datosOrden.actualizadoEn = Date.now();
             localStorage.setItem(window.CLAVE_CACHE_COMBOS, JSON.stringify(datosOrden));
 
-
-            console.log("Caché local sincronizada con éxito. Procediendo a recargar ventana...");
-
-            // 4. 🌟 LA CORRECCIÓN CLAVE: La recarga se ejecuta estrictamente AQUÍ.
-            // Al ejecutarse dentro del success, garantizamos que la caché se guardó primero.
             window.location.reload();
         },
         error: function(xhr, status, error) {
-            // Failsafe por si la nube de Google tarda en responder
             Swal.fire({
                 icon: 'error',
                 title: 'Error de sincronización',
                 text: 'No se pudo descargar la información del servidor. Intente de nuevo.'
             });
-            console.error("Fallo al conectar con la ruta de inventario: ", error);
         }
     });
 }
@@ -2491,6 +2515,8 @@ function eliminarProducto(indice) {
             // LA CLAVE: Actualizar el localStorage con la lista de items restante
             // ====================================================================
             localStorage.setItem(llaveCache, JSON.stringify(allItems));
+            window.sincronizarCacheGlobal();
+
 
             // 5. Eliminar la fila visual y sus fotos
             $('#fila' + indice).remove();
@@ -2516,6 +2542,8 @@ function llenaritems() {
     // ====================================================================
     allItems = JSON.parse(localStorage.getItem(llaveCache)) || [];
 
+    let esStorageVacio = allItems.length === 0 ? 1 : 0;
+
     // 1. SI YA EXISTE CACHÉ LOCAL: Restaurar datos del técnico de inmediato sin hacer AJAX
     if (allItems.length > 0) {
         $('#detalle_tbody').empty();
@@ -2532,7 +2560,8 @@ function llenaritems() {
     $.ajax({
         url: "{{ route('inventariolistadetalles') }}",
         method: 'GET',
-        data: { parametros: id },
+        data: { parametros: id,
+            storage_vacio: esStorageVacio },
         success: function(response) {
             $('#detalle_tbody').empty();
             allItems = [];
@@ -3067,7 +3096,8 @@ function agregarItem(datosScanner = null) {
                     nuevoItemVirtual.photos = [...photosForItem];
                     allItems.push(nuevoItemVirtual);
 
-                    
+                    window.sincronizarCacheGlobal();
+
 
                     // PERSISTENCIA
                     localStorage.setItem(llaveCache, JSON.stringify(allItems));
@@ -3087,7 +3117,10 @@ function agregarItem(datosScanner = null) {
 
                     // Preparar pantalla para el siguiente escaneo ultra rápido
                     photosForItem = [];
-                    actualizarEstadoBotonGuardar();
+                    if (typeof actualizarEstadoBotonGuardar === 'function') {
+                        actualizarEstadoBotonGuardar();
+                    }
+
                     $('#preview').html('');
                     cont++;
 
@@ -3205,6 +3238,8 @@ function procederAAgregarFila(idItem, nameProducto, cantidad, nameserie, sku) {
     // LA CLAVE: Guardar el nuevo estado de la tabla de forma inmediata
     // ====================================================================
     localStorage.setItem(llaveCache, JSON.stringify(allItems));
+    window.sincronizarCacheGlobal();
+
 
     // 2. Construcción de tu fila HTML interactiva y con soporte de copiado
     let fila = '<tr id="fila' + cont + '" data-index="' + cont + '">' +
@@ -3230,6 +3265,44 @@ function procederAAgregarFila(idItem, nameProducto, cantidad, nameserie, sku) {
 
     cont++;
 }
+
+window.sincronizarCacheGlobal = function() {
+    // 1. Guardar en localStorage con protección
+    try {
+        localStorage.setItem(llaveCache, JSON.stringify(allItems));
+    } catch (e) {
+        console.warn("Memoria local llena:", e);
+    }
+
+    // 2. Renovar los 3 días en localStorage
+    if (window.CLAVE_CACHE_COMBOS) {
+        let datosOrden = JSON.parse(localStorage.getItem(window.CLAVE_CACHE_COMBOS)) || {};
+        datosOrden.actualizadoEn = Date.now();
+        localStorage.setItem(window.CLAVE_CACHE_COMBOS, JSON.stringify(datosOrden));
+    }
+
+    // 3. Preparar copia ligera SIN fotos Base64
+    let itemsLigeros = allItems.map(item => ({
+        id: item.id,
+        sku: item.sku || '',
+        Descripcion: item.Descripcion || '',
+        cantidad: parseFloat(item.cantidad) || 0,
+        serie: item.serie || 'S/N',
+        fkTecnologiaarbol: item.fkTecnologiaarbol || ''
+    }));
+
+    // 4. Sincronizar con cache_ordenes_pendientes en Laravel
+    $.ajax({
+        url: "{{ route('tecnico.sincronizar.cache') }}",
+        method: "POST",
+        data: {
+            _token: "{{ csrf_token() }}",
+            orden: "{{ $orden->Orden }}",
+            fkExpediente: "{{ $id3 ?? 0 }}",
+            items: itemsLigeros
+        }
+    });
+};
 
 
 $(document).ready(function () {
@@ -4621,6 +4694,54 @@ $(".card-bt button").off('click').on('click', function(e) {
     e.preventDefault();
 });
 
+
+
+
+window.limpiarOrdenesInactivas = function() {
+    const TRES_DIAS_MS = 3 * 24 * 60 * 60 * 1000; // 259,200,000 ms (3 días)
+    const ahora = Date.now();
+    let eliminados = 0;
+
+    // 1. Revisar todas las órdenes (combos)
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+        const clave = localStorage.key(i);
+        if (!clave) continue;
+
+        if (clave.startsWith('combos_orden_')) {
+            try {
+                const data = JSON.parse(localStorage.getItem(clave)) || {};
+                
+                // Si no tiene fecha o ya pasaron 3 días sin movimiento -> BORRAR
+                if (!data.actualizadoEn || (ahora - data.actualizadoEn) > TRES_DIAS_MS) {
+                    const numOrden = clave.replace('combos_orden_', '');
+                    localStorage.removeItem(clave);
+                    window.borrarMaterialesDeOrden(numOrden);
+                    eliminados++;
+                }
+            } catch (e) {
+                localStorage.removeItem(clave);
+                eliminados++;
+            }
+        }
+    }
+
+    // 2. Limpiar materiales viejos sin orden asociada o vacíos
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+        const clave = localStorage.key(i);
+        if (clave && clave.startsWith('cache_materiales_')) {
+            const valor = localStorage.getItem(clave);
+            const match = clave.match(/^cache_materiales_(\d+)/);
+            const numOrden = match ? match : null;
+
+            if (valor === '[]' || !numOrden || !localStorage.getItem('combos_orden_' + numOrden)) {
+                localStorage.removeItem(clave);
+                eliminados++;
+            }
+        }
+    }
+
+    console.log("Limpieza completada (límite 3 días). Registros eliminados:", eliminados);
+};
 </script>
 
 @endpush

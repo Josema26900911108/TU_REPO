@@ -172,6 +172,7 @@ class PermissionSeeder extends Seeder
             'crear-materialmanoobra',
             'eliminar-materialmanoobra',
             'eliminar-orden',
+
             //APP CONCILIACION
             'ver-conciliacion',
             'editar-conciliacion',
@@ -211,6 +212,7 @@ class PermissionSeeder extends Seeder
             'crear-tecnico',
             'eliminar-tecnico',
             'ver-bucketOrdenesGeneral',
+            'panel-ordenes-pendientes',
 
             //contrata
             'ver-contrata',

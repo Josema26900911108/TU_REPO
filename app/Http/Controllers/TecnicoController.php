@@ -36,6 +36,8 @@ use Illuminate\Pagination\Paginator;
 use PhpParser\Node\Expr\BinaryOp\Mod;
 use Yajra\DataTables\DataTables;
 use App\Models\Materialmanoobra;
+use App\Models\CacheOrdenPendiente;
+
 use App\Models\Arbmanoobra;
 use App\Models\Treematerialescategoria;
 use ZipArchive;
@@ -2066,20 +2068,41 @@ $lockKey = 'tecnico_create' . auth()->id();
     }
 }
 
+public function obtenerdetalless(Request $request)
+{
+    try {
+        DB::connection()->disableQueryLog();
 
-
-    public function obtenerdetalless(Request $request){
-
-        try {
-            DB::connection()->disableQueryLog();
-                            if(!Auth::check()){
+        if (!Auth::check()) {
             return redirect()->route('login');
         }
 
-        $fkTienda = session('user_fkTienda');
-        $param = $request->input('parametros');
+$fkTienda = session('user_fkTienda');
+$param    = $request->input('parametros');
+$modo     = $request->input('modo', 'inicial'); // 'inicial', 'movimientos' o 'cache_bd'
 
+$expediente = DB::table('expedientetecnico')->where('id', $param)->first();
 
+// CASO 1: El técnico presionó "Recuperar Materiales del Servidor" -> Leer de cache_ordenes_pendientes
+if ($modo === 'cache_bd' && $expediente) {
+    preg_match('/^(\d{8})/', $expediente->Orden, $matches);
+    $orden8 = $matches ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
+
+    $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
+        ->where('fkTienda', $expediente->fkTienda ?? $fkTienda)
+        ->first();
+
+    // Si existe respaldo en cache_ordenes_pendientes, lo devolvemos y renovamos su fecha
+    if ($cacheBD && !empty($cacheBD->items_json)) {
+        $cacheBD->touch(); // Renueva updated_at (3 días más)
+        return response()->json($cacheBD->items_json);
+    }
+    
+    // Si no había nada en cache_ordenes_pendientes, devolvemos [] para que muestre el aviso
+    return response()->json([]);
+}
+
+// CASO 2 ('inicial' o 'movimientos'): Consultar la tabla oficial movimientomateriales
 $materiales = MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sku', '=', 'movimientomateriales.SKU')
     ->join('expedientetecnico as et', 'et.id', '=', 'movimientomateriales.fkExpediente')
     ->where('et.id', $param)
@@ -2087,23 +2110,49 @@ $materiales = MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sk
         'movimientomateriales.serie',
         'tmc.nombre as Descripcion',
         'tmc.sku as sku',
-        'movimientomateriales.id as id',  
-        
-        // RESTRUCTURACIÓN: Cambiamos el nombre del alias para romper la confusión de objetos
+        'movimientomateriales.id as id',
         DB::raw("COALESCE(NULLIF(movimientomateriales.fkTecnologiaarbol, ''), 0) AS fkTecnologiaarbol"),
-        
         DB::raw("IFNULL(movimientomateriales.cantidad, 1) as cantidad")
     ])
     ->get();
 
+// SOLO si el técnico forzó 'movimientos' (btnLimpiarSincronizar) y hay materiales reales,
+// actualizamos cache_ordenes_pendientes. Si es 'inicial' (storage vacío), NO tocamos cache_ordenes_pendientes.
+if ($modo === 'movimientos' && $materiales->isNotEmpty() && $expediente) {
+    preg_match('/^(\d{8})/', $expediente->Orden, $matches);
+    $orden8 = $matches ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
 
-    
-    return response()->json($materiales);
-            } catch (Exception $e) {
-            dd($e);
-            DB::rollBack();
-        }
+    if (!empty($orden8)) {
+        $centro = DB::table('movimientomateriales')
+            ->where('fkExpediente', $expediente->id)
+            ->whereNotNull('CENTRO')
+            ->where('CENTRO', '<>', '')
+            ->orderBy('id', 'desc')
+            ->value('CENTRO');
+
+        CacheOrdenPendiente::updateOrCreate(
+            [
+                'orden_8'  => $orden8,
+                'fkTienda' => $expediente->fkTienda ?? $fkTienda,
+            ],
+            [
+                'fkExpediente' => $expediente->id,
+                'centro'       => $centro,
+                'fkTecnico'    => $expediente->fkTecnico ?? Auth::id(),
+                'items_json'   => $materiales->toArray(),
+            ]
+        );
     }
+}
+
+return response()->json($materiales);
+
+    } catch (\Exception $e) {
+        return response()->json(['error' => $e->getMessage()], 500);
+    }
+}
+
+
 
     public function AutomataValidarMamoOrdenTecnico(Request $request)
 {
@@ -2208,6 +2257,7 @@ $materiales = MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sk
 
     return response()->json(['validaciones' => array_values($procesados)]);
 }
+
 
 public function inventariotecnicoorden($tecbucket)
 {
