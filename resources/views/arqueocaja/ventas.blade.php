@@ -679,28 +679,36 @@
                             : beneficio;
                         propuesta.mensaje = 'Oferta Directa: Restar -Q.' + propuesta.descuentoEfectivoCalculado.toFixed(2) + ' al subtotal';
                     }
-                } else if (tipoFamilia === 'bonificacion') {
-                    let paso = parseInt(reglaDominante.cantidad_paso, 10) || min || 1;
-                    let bloques = Math.floor(cantNum / paso);
-                    let factorRegalo = (beneficio > 0) ? parseInt(beneficio, 10) : 1;
+} else if (tipoFamilia === 'bonificacion') {
+    let paso = parseInt(reglaDominante.cantidad_paso, 10);
+    let regaloPorBloque = (beneficio >= 1) ? Math.floor(beneficio) : 1;
 
-                    if (bloques > 0) {
-                        propuesta.regalosCalculados = bloques * factorRegalo;
-                        if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
-                            propuesta.modoBonificacion = 'eleccion_libre';
-                            propuesta.mensaje = 'Bonificación Libre Elección: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS a elegir';
-                        } else if (reglaDominante.producto_bonificacion_id) {
-                            propuesta.modoBonificacion = 'producto_fijo';
-                            let nombreRegalo = (reglaDominante.producto_bonificado && reglaDominante.producto_bonificado.nombre)
-                                ? reglaDominante.producto_bonificado.nombre
-                                : 'Producto Bonificado #' + reglaDominante.producto_bonificacion_id;
-                            propuesta.mensaje = 'Bonificación Cruzada: ' + propuesta.regalosCalculados + ' x ' + nombreRegalo + ' GRATIS';
-                        } else {
-                            propuesta.modoBonificacion = 'mismo_producto';
-                            propuesta.mensaje = 'Bonificación Mismo Producto: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS';
-                        }
-                    }
-                }
+    if (cantNum >= min) {
+        if (!isNaN(paso) && paso > 0) {
+            let bloques = Math.floor(cantNum / paso);
+            propuesta.regalosCalculados = bloques * regaloPorBloque;
+        } else {
+            propuesta.regalosCalculados = regaloPorBloque;
+        }
+    }
+
+    if (propuesta.regalosCalculados > 0) {
+        if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
+            propuesta.modoBonificacion = 'eleccion_libre';
+            propuesta.mensaje = 'Obsequio Libre Elección: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS a elegir';
+        } else if (reglaDominante.producto_bonificacion_id) {
+            propuesta.modoBonificacion = 'producto_fijo';
+            let nombreRegalo = (reglaDominante.producto_bonificado && reglaDominante.producto_bonificado.nombre)
+                ? reglaDominante.producto_bonificado.nombre
+                : 'Producto #' + reglaDominante.producto_bonificacion_id;
+            propuesta.mensaje = 'Obsequio Cruzado: ' + propuesta.regalosCalculados + ' x ' + nombreRegalo + ' GRATIS';
+        } else {
+            propuesta.modoBonificacion = 'mismo_producto';
+            propuesta.mensaje = 'Bonificación: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS incluidas';
+        }
+    }
+}
+
 
                 resultado.propuestasPorFamilia[tipoFamilia] = propuesta;
             }

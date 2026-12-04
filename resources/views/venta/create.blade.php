@@ -578,9 +578,7 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
 
         let reglaDominante = null;
         for (let r of listadoReglas) {
-            let umbral = (tipoFamilia === 'bonificacion')
-                ? (parseInt(r.cantidad_paso, 10) || parseInt(r.cantidad_minima, 10) || 1)
-                : (parseInt(r.cantidad_minima, 10) || 0);
+            let umbral = (parseInt(r.cantidad_minima, 10) || parseInt(r.cantidad_paso, 10) || 1);
 
             if (cantNum >= umbral) {
                 reglaDominante = r;
@@ -628,13 +626,21 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
                 }
             }
             else if (tipoFamilia === 'bonificacion') {
-                let paso = parseInt(reglaDominante.cantidad_paso, 10) || min || 1;
-                let bloques = Math.floor(cantNum / paso);
+                let paso = parseInt(reglaDominante.cantidad_paso, 10);
                 let factorRegalo = (beneficio > 0) ? parseInt(beneficio, 10) : 1;
 
-                if (bloques > 0) {
-                    propuesta.regalosCalculados = bloques * factorRegalo;
+                if (cantNum >= min) {
+                    if (!isNaN(paso) && paso > 0) {
+                        // Proporcional: por cada "paso" unidades regala "factorRegalo"
+                        let bloques = Math.floor(cantNum / paso);
+                        propuesta.regalosCalculados = bloques * factorRegalo;
+                    } else {
+                        // Tope único: si cantidad_paso es NULL, solo regala 1 vez sin importar si lleva 3 o 100
+                        propuesta.regalosCalculados = factorRegalo;
+                    }
+                }
 
+                if (propuesta.regalosCalculados > 0) {
                     if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
                         propuesta.modoBonificacion = 'eleccion_libre';
                         propuesta.mensaje = `Bonificación Libre Elección: ${propuesta.regalosCalculados} unidad(es) GRATIS a elegir`;

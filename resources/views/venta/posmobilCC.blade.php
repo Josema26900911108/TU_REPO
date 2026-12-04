@@ -492,119 +492,126 @@
             document.getElementById('reader').innerHTML = '';
         }).catch(() => {});
     }
-    function evaluarReglasPrecioCierre(reglasColeccion, cantidadLlevada, precioOriginal) {
-        let resultado = {
-            precioOriginal: parseFloat(precioOriginal),
-            cantNum: parseInt(cantidadLlevada, 10),
-            propuestasPorFamilia: {}
-        };
+function evaluarReglasPrecioCierre(reglasColeccion, cantidadLlevada, precioOriginal) {
+    let resultado = {
+        precioOriginal: parseFloat(precioOriginal),
+        cantNum: parseInt(cantidadLlevada, 10),
+        propuestasPorFamilia: {}
+    };
 
-        if (!reglasColeccion || reglasColeccion === '[]' || reglasColeccion.length === 0 || resultado.cantNum <= 0) {
-            return resultado;
-        }
-
-        let reglas = (typeof reglasColeccion === 'string') ? JSON.parse(reglasColeccion) : reglasColeccion;
-        let cantNum = resultado.cantNum;
-        let ahoraMilli = new Date().getTime();
-
-        let reglasVigentes = reglas.filter(r => {
-            if (!r.fecha_inicio && !r.fecha_fin) return true;
-            let inicioMilli = r.fecha_inicio ? new Date(r.fecha_inicio).getTime() : 0;
-            let finMilli = r.fecha_fin ? new Date(r.fecha_fin).getTime() : 9999999999999;
-            return ahoraMilli >= inicioMilli && ahoraMilli <= finMilli;
-        });
-
-        if (reglasVigentes.length === 0) return resultado;
-
-        let familiasAgrupadas = {};
-        reglasVigentes.forEach(regla => {
-            let tipo = regla.tipo_regla;
-            if (!familiasAgrupadas[tipo]) familiasAgrupadas[tipo] = [];
-            familiasAgrupadas[tipo].push(regla);
-        });
-
-        Object.keys(familiasAgrupadas).forEach(tipoFamilia => {
-            let listadoReglas = familiasAgrupadas[tipoFamilia];
-            listadoReglas.sort((a, b) => parseInt(b.cantidad_minima, 10) - parseInt(a.cantidad_minima, 10));
-
-            let reglaDominante = null;
-            for (let r of listadoReglas) {
-                let umbral = (tipoFamilia === 'bonificacion')
-                    ? (parseInt(r.cantidad_paso, 10) || parseInt(r.cantidad_minima, 10) || 1)
-                    : (parseInt(r.cantidad_minima, 10) || 0);
-
-                if (cantNum >= umbral) {
-                    reglaDominante = r;
-                    break;
-                }
-            }
-
-            if (reglaDominante) {
-                let min = parseInt(reglaDominante.cantidad_minima, 10) || 0;
-                let beneficio = parseFloat(reglaDominante.valor_beneficio) || 0;
-                let precioBase = parseFloat(precioOriginal);
-
-                let propuesta = {
-                    reglaId: reglaDominante.id,
-                    nombre: reglaDominante.nombre,
-                    tipo_regla: tipoFamilia,
-                    tipo_beneficio: reglaDominante.tipo_beneficio,
-                    producto_bonificacion_id: reglaDominante.producto_bonificacion_id || null,
-                    producto_bonificado: reglaDominante.producto_bonificado || null,
-                    requiereConfirmacion: parseInt(reglaDominante.requiere_confirmacion, 10) || 0,
-                    precioCalculado: precioBase,
-                    descuentoEfectivoCalculado: 0,
-                    regalosCalculados: 0,
-                    modoBonificacion: null,
-                    mensaje: ""
-                };
-
-                if (tipoFamilia === 'escala_cantidad' || tipoFamilia === 'combo_mixto') {
-                    if (reglaDominante.tipo_beneficio === 'precio_fijo' || reglaDominante.tipo_beneficio === 'precio_fijo_rebajado') {
-                        propuesta.precioCalculado = (beneficio > precioBase) ? round(beneficio / min) : beneficio;
-                    } else if (reglaDominante.tipo_beneficio === 'porcentaje') {
-                        propuesta.precioCalculado = round(precioBase - (precioBase * (beneficio / 100)));
-                    }
-                    propuesta.mensaje = 'Precio preferencial: Q' + propuesta.precioCalculado.toFixed(2) + ' c/u';
-                } else if (tipoFamilia === 'descuento_fijo') {
-                    if (reglaDominante.tipo_beneficio === 'precio_fijo' || reglaDominante.tipo_beneficio === 'precio_fijo_rebajado') {
-                        propuesta.precioCalculado = round(beneficio / min);
-                        propuesta.mensaje = 'Precio cerrado de paquete: Q' + propuesta.precioCalculado.toFixed(2) + ' c/u';
-                    } else {
-                        propuesta.descuentoEfectivoCalculado = (reglaDominante.tipo_beneficio === 'porcentaje')
-                            ? round((precioBase * cantNum) * (beneficio / 100))
-                            : beneficio;
-                        propuesta.mensaje = 'Oferta directa: -Q' + propuesta.descuentoEfectivoCalculado.toFixed(2) + ' al subtotal';
-                    }
-                } else if (tipoFamilia === 'bonificacion') {
-                    let paso = parseInt(reglaDominante.cantidad_paso, 10) || min || 1;
-                    let bloques = Math.floor(cantNum / paso);
-                    let regaloPorBloque = (beneficio >= 1) ? Math.floor(beneficio) : 1;
-
-                    if (bloques > 0) {
-                        propuesta.regalosCalculados = bloques * regaloPorBloque;
-                        if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
-                            propuesta.modoBonificacion = 'eleccion_libre';
-                            propuesta.mensaje = 'Obsequio Libre Elección: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS a elegir';
-                        } else if (reglaDominante.producto_bonificacion_id) {
-                            propuesta.modoBonificacion = 'producto_fijo';
-                            let nombreRegalo = (reglaDominante.producto_bonificado && reglaDominante.producto_bonificado.nombre)
-                                ? reglaDominante.producto_bonificado.nombre
-                                : 'Producto #' + reglaDominante.producto_bonificacion_id;
-                            propuesta.mensaje = 'Obsequio Cruzado: ' + propuesta.regalosCalculados + ' x ' + nombreRegalo + ' GRATIS';
-                        } else {
-                            propuesta.modoBonificacion = 'mismo_producto';
-                            propuesta.mensaje = 'Bonificación: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS incluidas';
-                        }
-                    }
-                }
-
-                resultado.propuestasPorFamilia[tipoFamilia] = propuesta;
-            }
-        });
-
+    if (!reglasColeccion || reglasColeccion === '[]' || reglasColeccion.length === 0 || resultado.cantNum <= 0) {
         return resultado;
     }
+
+    let reglas = (typeof reglasColeccion === 'string') ? JSON.parse(reglasColeccion) : reglasColeccion;
+    let cantNum = resultado.cantNum;
+    let ahoraMilli = new Date().getTime();
+
+    let reglasVigentes = reglas.filter(r => {
+        if (!r.fecha_inicio && !r.fecha_fin) return true;
+        let inicioMilli = r.fecha_inicio ? new Date(r.fecha_inicio).getTime() : 0;
+        let finMilli = r.fecha_fin ? new Date(r.fecha_fin).getTime() : 9999999999999;
+        return ahoraMilli >= inicioMilli && ahoraMilli <= finMilli;
+    });
+
+    if (reglasVigentes.length === 0) return resultado;
+
+    let familiasAgrupadas = {};
+    reglasVigentes.forEach(regla => {
+        let tipo = regla.tipo_regla;
+        if (!familiasAgrupadas[tipo]) familiasAgrupadas[tipo] = [];
+        familiasAgrupadas[tipo].push(regla);
+    });
+
+    Object.keys(familiasAgrupadas).forEach(tipoFamilia => {
+        let listadoReglas = familiasAgrupadas[tipoFamilia];
+        listadoReglas.sort((a, b) => parseInt(b.cantidad_minima, 10) - parseInt(a.cantidad_minima, 10));
+
+        let reglaDominante = null;
+        for (let r of listadoReglas) {
+            let umbral = (parseInt(r.cantidad_minima, 10) || parseInt(r.cantidad_paso, 10) || 1);
+
+            if (cantNum >= umbral) {
+                reglaDominante = r;
+                break;
+            }
+        }
+
+        if (reglaDominante) {
+            let min = parseInt(reglaDominante.cantidad_minima, 10) || 0;
+            let beneficio = parseFloat(reglaDominante.valor_beneficio) || 0;
+            let precioBase = parseFloat(precioOriginal);
+
+            let propuesta = {
+                reglaId: reglaDominante.id,
+                nombre: reglaDominante.nombre,
+                tipo_regla: tipoFamilia,
+                tipo_beneficio: reglaDominante.tipo_beneficio,
+                producto_bonificacion_id: reglaDominante.producto_bonificacion_id || null,
+                producto_bonificado: reglaDominante.producto_bonificado || null,
+                requiereConfirmacion: parseInt(reglaDominante.requiere_confirmacion, 10) || 0,
+                precioCalculado: precioBase,
+                descuentoEfectivoCalculado: 0,
+                regalosCalculados: 0,
+                modoBonificacion: null,
+                mensaje: ""
+            };
+
+            if (tipoFamilia === 'escala_cantidad' || tipoFamilia === 'combo_mixto') {
+                if (reglaDominante.tipo_beneficio === 'precio_fijo' || reglaDominante.tipo_beneficio === 'precio_fijo_rebajado') {
+                    propuesta.precioCalculado = (beneficio > precioBase) ? round(beneficio / min) : beneficio;
+                } else if (reglaDominante.tipo_beneficio === 'porcentaje') {
+                    propuesta.precioCalculado = round(precioBase - (precioBase * (beneficio / 100)));
+                }
+                propuesta.mensaje = 'Precio preferencial: Q' + propuesta.precioCalculado.toFixed(2) + ' c/u';
+            } else if (tipoFamilia === 'descuento_fijo') {
+                if (reglaDominante.tipo_beneficio === 'precio_fijo' || reglaDominante.tipo_beneficio === 'precio_fijo_rebajado') {
+                    propuesta.precioCalculado = round(beneficio / min);
+                    propuesta.mensaje = 'Precio cerrado de paquete: Q' + propuesta.precioCalculado.toFixed(2) + ' c/u';
+                } else {
+                    propuesta.descuentoEfectivoCalculado = (reglaDominante.tipo_beneficio === 'porcentaje')
+                        ? round((precioBase * cantNum) * (beneficio / 100))
+                        : beneficio;
+                    propuesta.mensaje = 'Oferta directa: -Q' + propuesta.descuentoEfectivoCalculado.toFixed(2) + ' al subtotal';
+                }
+            } else if (tipoFamilia === 'bonificacion') {
+                let paso = parseInt(reglaDominante.cantidad_paso, 10);
+                let regaloPorBloque = (beneficio >= 1) ? Math.floor(beneficio) : 1;
+
+                if (cantNum >= min) {
+                    if (!isNaN(paso) && paso > 0) {
+                        // Modo proporcional: ej. cada 3 unidades regala 1
+                        let bloques = Math.floor(cantNum / paso);
+                        propuesta.regalosCalculados = bloques * regaloPorBloque;
+                    } else {
+                        // Modo único: cantidad_paso es NULL, regala solo 1 vez sin importar si lleva 3 o 100
+                        propuesta.regalosCalculados = regaloPorBloque;
+                    }
+                }
+
+                if (propuesta.regalosCalculados > 0) {
+                    if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
+                        propuesta.modoBonificacion = 'eleccion_libre';
+                        propuesta.mensaje = 'Obsequio Libre Elección: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS a elegir';
+                    } else if (reglaDominante.producto_bonificacion_id) {
+                        propuesta.modoBonificacion = 'producto_fijo';
+                        let nombreRegalo = (reglaDominante.producto_bonificado && reglaDominante.producto_bonificado.nombre)
+                            ? reglaDominante.producto_bonificado.nombre
+                            : 'Producto #' + reglaDominante.producto_bonificacion_id;
+                        propuesta.mensaje = 'Obsequio Cruzado: ' + propuesta.regalosCalculados + ' x ' + nombreRegalo + ' GRATIS';
+                    } else {
+                        propuesta.modoBonificacion = 'mismo_producto';
+                        propuesta.mensaje = 'Bonificación: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS incluidas';
+                    }
+                }
+            }
+
+            resultado.propuestasPorFamilia[tipoFamilia] = propuesta;
+        }
+    });
+
+    return resultado;
+}
 
     function ejecutarCalculoCierreCard(card, edicionManualDescuento = false) {
         let precioBase = parseFloat(card.getAttribute('data-precio'));

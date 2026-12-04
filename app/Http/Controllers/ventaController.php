@@ -341,7 +341,7 @@ public function posmobile($cliente_id)
             'productos.img_path',
             'productos.descripcion',
             'productos.id',
-            'productos.stock', 
+            'vsc.stock_contable as stock', // <-- Usa el stock contable real igual que en escritorio
             'cpr.precio_venta',
             'productos.perecedero',
             'l.fecha_vencimiento',
@@ -349,6 +349,11 @@ public function posmobile($cliente_id)
             'l.cantidad as cantidad_lote',
             'productos.codigo'
         )
+        // JOIN a la vista de stock contable parametrizada por tienda
+        ->join('vista_stock_contable as vsc', function ($join) use ($fkTienda) {
+            $join->on('vsc.producto_id', '=', 'productos.id')
+                 ->where('vsc.fkTienda', '=', $fkTienda);
+        })
         ->join('compra_producto as cpr', function ($join) use ($fkTienda) {
             $join->on('cpr.id', '=', DB::raw("(SELECT id FROM compra_producto 
                 WHERE producto_id = productos.id 
@@ -365,7 +370,7 @@ public function posmobile($cliente_id)
         ->with(['reglasPrecios'])
         ->where('productos.fkTienda', $fkTienda)
         ->where('productos.estado', 1)
-        ->where('productos.stock', '>', 0) 
+        ->where('vsc.stock_contable', '>', 0) // <-- Excluye productos comprometidos en preventas
         ->get();
 
     foreach ($productos as $producto) {
@@ -378,8 +383,8 @@ public function posmobile($cliente_id)
                 'cantidad_paso'            => $regla->cantidad_paso,
                 'tipo_beneficio'           => $regla->tipo_beneficio,
                 'valor_beneficio'          => $regla->valor_beneficio,
-                'producto_bonificacion_id' => $regla->producto_bonificacion_id, // 👈 Necesario para bonificación cruzada
-                'producto_bonificado'      => $regla->productoBonificado ? ['id' => $regla->productoBonificado->id, 'nombre' => $regla->productoBonificado->nombre] : null, // 👈 Nombre del regalo
+                'producto_bonificacion_id' => $regla->producto_bonificacion_id,
+                'producto_bonificado'      => $regla->productoBonificado ? ['id' => $regla->productoBonificado->id, 'nombre' => $regla->productoBonificado->nombre] : null,
                 'fecha_inicio'             => $regla->fecha_inicio,
                 'fecha_fin'                => $regla->fecha_fin,
                 'prioritaria'              => $regla->prioritaria,
@@ -387,7 +392,6 @@ public function posmobile($cliente_id)
             ];
         })->toArray();
     }
-
 
     return view('venta.posmobil', [
         'productos'  => $productos,
@@ -413,8 +417,12 @@ public function posmobileCierre($cliente_id)
         ->groupBy('producto_id')
         ->get();
 
-    // 2. Productos no vendidos (con último precio único y reglas de precio)
-    $productos = Producto::join('compra_producto as cpr', function ($join) use ($fkTienda) {
+    // 2. Productos no vendidos (usando vista_stock_contable real)
+    $productos = Producto::join('vista_stock_contable as vsc', function ($join) use ($fkTienda) {
+            $join->on('vsc.producto_id', '=', 'productos.id')
+                 ->where('vsc.fkTienda', '=', $fkTienda);
+        })
+        ->join('compra_producto as cpr', function ($join) use ($fkTienda) {
             $join->on('cpr.id', '=', DB::raw("(SELECT id FROM compra_producto 
                 WHERE producto_id = productos.id 
                 AND fkTienda = $fkTienda 
@@ -424,18 +432,17 @@ public function posmobileCierre($cliente_id)
         ->select(
             'productos.id',
             'productos.nombre',
-            'productos.stock',
+            'vsc.stock_contable as stock', // <-- Stock real descontando otras preventas
             'productos.codigo',
             'productos.descripcion',
             'cpr.precio_venta'
         )
         ->where('productos.fkTienda', $fkTienda)
         ->where('productos.estado', 1)
-        ->where('productos.stock', '>', 0)
+        ->where('vsc.stock_contable', '>', 0) // <-- Excluir agotados o comprometidos
         ->whereNotIn('productos.id', $subquery->pluck('producto_id'))
         ->get();
 
-    // Helper para estructurar las reglas de precio limpias para el frontend
     $formatearReglas = function ($reglasColeccion) {
         return $reglasColeccion->map(function ($regla) {
             return [
@@ -462,7 +469,7 @@ public function posmobileCierre($cliente_id)
         $producto->reglas_json = $formatearReglas($producto->reglasPrecios);
     }
 
-    // 3. Cabecera + Detalle de la preventa (incluyendo producto_origen_id)
+    // 3. Cabecera + Detalle de la preventa (sumando al stock_contable lo reservado en ESTA preventa)
     $ventacabecera = DB::table('ventas as v')
         ->join('producto_venta as pv', 'pv.venta_id', '=', 'v.id')
         ->join('clientes as cl', 'cl.id', '=', 'v.cliente_id')
@@ -470,6 +477,10 @@ public function posmobileCierre($cliente_id)
         ->join('tienda as t', 't.idTienda', '=', 'v.fkTienda')
         ->join('users as u', 'u.id', '=', 'v.user_id')
         ->join('productos as pro', 'pro.id', '=', 'pv.producto_id')
+        ->leftJoin('vista_stock_contable as vsc', function ($join) use ($fkTienda) {
+            $join->on('vsc.producto_id', '=', 'pro.id')
+                 ->where('vsc.fkTienda', '=', $fkTienda);
+        })
         ->select(
             'v.id as idventa',
             'pv.fkRegla',
@@ -479,7 +490,7 @@ public function posmobileCierre($cliente_id)
             'pro.codigo',
             'pv.precio_venta',
             DB::raw('((pv.precio_venta * pv.cantidad) - pv.descuento) as subtotal'),
-            'pro.stock',
+            DB::raw('(IFNULL(vsc.stock_contable, 0) + pv.cantidad) as stock'), // <-- Disponible real para esta preventa
             'pv.producto_id as id',
             'pv.cantidad',
             'pv.descuento',
@@ -501,12 +512,10 @@ public function posmobileCierre($cliente_id)
         ->where('v.estado', 1)
         ->get();
 
-    // Validar si la venta ya fue cerrada o no existe
     if ($ventacabecera->isEmpty()) {
         return redirect()->route('ventas.index')->with('error', 'La preventa no existe o ya fue facturada.');
     }
 
-    // Adjuntar reglas_json a los productos que vienen en $ventacabecera
     $productosCabeceraMap = Producto::with('reglasPrecios')
         ->whereIn('id', $ventacabecera->pluck('id')->unique())
         ->get()
@@ -533,7 +542,6 @@ public function posmobileCierre($cliente_id)
         'comprobantes'
     ));
 }
-
 
 public function storemobile(Request $request)
 {
