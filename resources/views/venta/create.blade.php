@@ -78,23 +78,22 @@
                         <!-----Producto---->
                         <div class="col-12">
 
-<select name="producto_id" id="producto_id" class="form-control selectpicker" data-live-search="true">
-    <option value="" disabled selected>Selecciona un producto</option>
-    @foreach($productos as $producto)
-        <option value="{{ $producto->id }}"
-                data-stock="{{ $producto->stock }}"
-                data-img="{{ $producto->imagen }}"
-                data-precio="{{ $producto->precio_venta }}" 
-                data-lote="{{ $producto->numero_lote ?? 'N/A' }}"
-                data-vence="{{ $producto->fecha_vencimiento ?? 'N/A' }}"
-                data-cantidadlote="{{ $producto->cantidad_lote ?? 'N/A' }}"
-                data-detalle="{{ $producto->descripcion }}"
-                data-reglas="{{ json_encode($producto->reglasPrecios) }}"> <!-- 🔥 Colección de múltiples reglas -->
-            {{ $producto->nombre }} - {{ $producto->stock }}
-        </option>
-    @endforeach
-</select>
-
+                            <select name="producto_id" id="producto_id" class="form-control selectpicker" data-live-search="true" data-size="10">
+                                <option value="" disabled selected>Selecciona un producto</option>
+                                @foreach($productos as $producto)
+                                    <option value="{{ $producto->id }}"
+                                            data-stock="{{ $producto->stock }}"
+                                            data-img="{{ $producto->img_path ?? 'sin-imagen.png' }}"
+                                            data-precio="{{ $producto->precio_venta }}"
+                                            data-lote="{{ $producto->perecedero == 1 ? ($producto->numero_lote ?? 'N/A') : 'N/A' }}"
+                                            data-vence="{{ $producto->perecedero == 1 ? ($producto->fecha_vencimiento ?? 'N/A') : 'N/A' }}"
+                                            data-cantidadlote="{{ $producto->perecedero == 1 ? ($producto->cantidad_lote ?? 'N/A') : 'N/A' }}"
+                                            data-detalle="{{ $producto->descripcion }}"
+                                            data-reglas='@json($producto->reglas_json)'>
+                                        {{ $producto->nombre }} - {{ $producto->stock }}
+                                    </option>
+                                @endforeach
+                            </select>
 
 <div class="mt-2">
     <small class="text-primary font-weight-bold" id="info_lote_guia"></small>
@@ -378,6 +377,51 @@
 </div>
 
 </form>
+
+<!-- Modal Registro Rápido de Cliente -->
+<div class="modal fade" id="modalNuevoCliente" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header bg-success text-white">
+                <h5 class="modal-title">Registrar Nuevo Cliente</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-md-5">
+                        <label for="nuevo_documento_id" class="form-label">Tipo Documento:</label>
+                        <select id="nuevo_documento_id" class="form-select">
+                            <option value="1" selected>NIT</option>
+                            <option value="2">DPI / CUI</option>
+                            <option value="3">Pasaporte</option>
+                        </select>
+                    </div>
+                    <div class="col-md-7">
+                        <label for="nuevo_numero_documento" class="form-label">Número NIT / CUI: *</label>
+                        <input type="text" id="nuevo_numero_documento" class="form-control" maxlength="20" required>
+                    </div>
+                    <div class="col-12">
+                        <label for="nuevo_razon_social" class="form-label">Nombre / Razón Social: *</label>
+                        <input type="text" id="nuevo_razon_social" class="form-control" maxlength="80" placeholder="Ej. Juan Pérez" required>
+                    </div>
+                    <div class="col-md-7">
+                        <label for="nuevo_direccion" class="form-label">Dirección:</label>
+                        <input type="text" id="nuevo_direccion" class="form-control" maxlength="80" value="Ciudad">
+                    </div>
+                    <div class="col-md-5">
+                        <label for="nuevo_telefono" class="form-label">Teléfono:</label>
+                        <input type="text" id="nuevo_telefono" class="form-control" maxlength="20">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" id="btnGuardarNuevoCliente" class="btn btn-success">Guardar y Seleccionar</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 @endsection
 
 @push('js')
@@ -412,8 +456,86 @@
 let cantidadManualTemporal = null;
 let lastInputTime = Date.now();
 let guardandoVenta = false;
+let bonificacionesElegidas = []; 
+let contextoBonificacionActual = null;
+
     //Constantes
     const impuesto = 12;
+        // Autocompletar datos si la persona ya existe en la BD al salir del campo NIT en Ventas
+        $(document).on('blur', '#nuevo_numero_documento', function() {
+            let nit = $(this).val().trim();
+            if (nit === '' || nit.toUpperCase() === 'CF') return;
+
+            $.ajax({
+                url: "{{ route('personas.buscarNit') }}",
+                method: 'GET',
+                data: { numero_documento: nit },
+                success: function(res) {
+                    if (res.found && res.persona) {
+                        $('#nuevo_documento_id').val(res.persona.documento_id || 1);
+                        $('#nuevo_razon_social').val(res.persona.razon_social || '');
+                        $('#nuevo_direccion').val(res.persona.direccion || 'Ciudad');
+                        $('#nuevo_telefono').val(res.persona.telefono || '');
+
+                        Swal.fire({
+                            toast: true,
+                            position: 'top-end',
+                            showConfirmButton: false,
+                            timer: 2500,
+                            icon: 'info',
+                            title: 'Persona encontrada. Presione Guardar para vincular como cliente.'
+                        });
+                    }
+                }
+            });
+        });
+
+                let timerNitCliente = null;
+
+        function consultarPersonaParaCliente(nitRaw) {
+            let nit = (nitRaw || '').trim();
+            if (nit === '' || nit.toUpperCase() === 'CF' || nit.length < 3) return;
+
+            $.ajax({
+                url: "{{ route('personas.buscarNit') }}",
+                method: 'GET',
+                data: { numero_documento: nit },
+                success: function(res) {
+                    if (res.found && res.persona) {
+                        $('#nuevo_documento_id').val(res.persona.documento_id || 1);
+                        $('#nuevo_razon_social').val(res.persona.razon_social || '');
+                        $('#nuevo_direccion').val(res.persona.direccion || 'Ciudad');
+                        $('#nuevo_telefono').val(res.persona.telefono || '');
+
+                        Swal.fire({
+                            toast: true,
+                            position: 'top-end',
+                            showConfirmButton: false,
+                            timer: 2500,
+                            icon: 'info',
+                            title: 'Persona encontrada. Presione Guardar para vincular como cliente.'
+                        });
+                    }
+                }
+            });
+        }
+
+        // 1. Al escribir o salir del campo NIT dentro del modal de Cliente
+        $(document).on('input blur', '#nuevo_numero_documento', function() {
+            let val = $(this).val();
+            clearTimeout(timerNitCliente);
+            timerNitCliente = setTimeout(function() {
+                consultarPersonaParaCliente(val);
+            }, 300);
+        });
+
+        // 2. Al abrirse el modal de Cliente (cuando venía precargado el NIT desde el combo con Enter)
+        $(document).on('shown.bs.modal', '#modalNuevoCliente', function() {
+            let nitPrecargado = $('#nuevo_numero_documento').val();
+            if (nitPrecargado && nitPrecargado.trim() !== '') {
+                consultarPersonaParaCliente(nitPrecargado);
+            }
+        });
 
 function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
     let resultado = {
@@ -422,7 +544,7 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
         precioFinalBase: parseFloat(precioOriginal),
         descuentosEfectivoAcumulados: 0,
         unidadesRegaloAcumuladas: 0,
-        propuestasPorFamilia: {} // 👈 Aquí se guardará de forma dinámica cada familia de reglas
+        propuestasPorFamilia: {}
     };
 
     if (!reglasColeccion || reglasColeccion === 'N/A' || reglasColeccion.length === 0) {
@@ -431,9 +553,8 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
 
     let reglas = (typeof reglasColeccion === 'string') ? JSON.parse(reglasColeccion) : reglasColeccion;
     let cantNum = resultado.cantNum;
-    let ahoraMilli = new Date().getTime(); 
+    let ahoraMilli = new Date().getTime();
 
-    // 1. Filtrar las reglas vigentes en este instante por fecha y hora real
     let reglasVigentes = reglas.filter(r => {
         if (!r.fecha_inicio && !r.fecha_fin) return true;
         let inicioMilli = r.fecha_inicio ? new Date(r.fecha_inicio).getTime() : 0;
@@ -443,7 +564,6 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
 
     if (reglasVigentes.length === 0) return resultado;
 
-    // 2. AGRUPACIÓN DINÁMICA POR FAMILIA (Agrupa por el string exacto de 'tipo_regla')
     let familiasAgrupadas = {};
     $.each(reglasVigentes, function(index, regla) {
         let tipo = regla.tipo_regla;
@@ -453,24 +573,24 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
         familiasAgrupadas[tipo].push(regla);
     });
 
-    // 3. PROCESAR CADA FAMILIA RESPETANDO LA ESCALA DE AUTORIDAD (Mayor volumen requerido domina)
     $.each(familiasAgrupadas, function(tipoFamilia, listadoReglas) {
-        // Ordenar de mayor a menor cantidad mínima requerida
         listadoReglas.sort((a, b) => parseInt(b.cantidad_minima, 10) - parseInt(a.cantidad_minima, 10));
-        
-        // Buscar cuál regla de esta familia específica cumple con el volumen del carrito
+
         let reglaDominante = null;
         for (let r of listadoReglas) {
-            if (cantNum >= (parseInt(r.cantidad_minima, 10) || 0)) {
+            let umbral = (tipoFamilia === 'bonificacion')
+                ? (parseInt(r.cantidad_paso, 10) || parseInt(r.cantidad_minima, 10) || 1)
+                : (parseInt(r.cantidad_minima, 10) || 0);
+
+            if (cantNum >= umbral) {
                 reglaDominante = r;
-                break; // Cortamos: la de mayor volumen toma el mando de esta familia
+                break;
             }
         }
 
-        // Si esta familia tiene una regla calificada para la cantidad actual, creamos su propuesta dinámica
         if (reglaDominante) {
             let min = parseInt(reglaDominante.cantidad_minima, 10) || 0;
-            let beneficio = parseFloat(reglaDominante.valor_beneficio);
+            let beneficio = parseFloat(reglaDominante.valor_beneficio) || 0;
             let precioBase = parseFloat(precioOriginal);
 
             let propuesta = {
@@ -478,52 +598,65 @@ function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
                 nombre: reglaDominante.nombre,
                 tipo_regla: tipoFamilia,
                 tipo_beneficio: reglaDominante.tipo_beneficio,
+                producto_bonificacion_id: reglaDominante.producto_bonificacion_id || null,
+                producto_bonificado: reglaDominante.producto_bonificado || null,
                 requiereConfirmacion: parseInt(reglaDominante.requiere_confirmacion, 10) || 0,
-                // Valores candidatos calculados
                 precioCalculado: precioBase,
                 descuentoEfectivoCalculado: 0,
                 regalosCalculados: 0,
+                modoBonificacion: null,
                 mensaje: ""
             };
 
-            // Matemática adaptativa según el comportamiento de la familia
             if (tipoFamilia === 'escala_cantidad' || tipoFamilia === 'combo_mixto') {
                 if (reglaDominante.tipo_beneficio === 'precio_fijo' || reglaDominante.tipo_beneficio === 'precio_fijo_rebajado') {
                     propuesta.precioCalculado = (beneficio > precioBase) ? round(beneficio / min) : beneficio;
                 } else if (reglaDominante.tipo_beneficio === 'porcentaje') {
                     propuesta.precioCalculado = precioBase - (precioBase * (beneficio / 100));
                 }
-                propuesta.mensaje = `Modificar precio unitario a $${propuesta.precioCalculado.toFixed(2)}`;
+                propuesta.mensaje = `Modificar precio unitario a Q.${propuesta.precioCalculado.toFixed(2)}`;
             }
             else if (tipoFamilia === 'descuento_fijo') {
                 if (reglaDominante.tipo_beneficio === 'precio_fijo' || reglaDominante.tipo_beneficio === 'precio_fijo_rebajado') {
-                    // Actúa como precio cerrado por bloques, altera preferencialmente el precio unitario base
                     propuesta.precioCalculado = round(beneficio / min);
-                    propuesta.mensaje = `Precio Cerrado de paquete: Ajustar precio a $${propuesta.precioCalculado.toFixed(2)}`;
+                    propuesta.mensaje = `Precio Cerrado de paquete: Ajustar precio a Q.${propuesta.precioCalculado.toFixed(2)}`;
                 } else {
-                    propuesta.descuentoEfectivoCalculado = (reglaDominante.tipo_beneficio === 'porcentaje') ? round((precioBase * cantNum) * (beneficio / 100)) : beneficio;
-                    propuesta.mensaje = `Oferta Directa: Restar -$${propuesta.descuentoEfectivoCalculado.toFixed(2)} al subtotal`;
+                    propuesta.descuentoEfectivoCalculado = (reglaDominante.tipo_beneficio === 'porcentaje')
+                        ? round((precioBase * cantNum) * (beneficio / 100))
+                        : beneficio;
+                    propuesta.mensaje = `Oferta Directa: Restar -Q.${propuesta.descuentoEfectivoCalculado.toFixed(2)} al subtotal`;
                 }
             }
             else if (tipoFamilia === 'bonificacion') {
-                let paso = parseInt(reglaDominante.cantidad_paso, 10) || min;
+                let paso = parseInt(reglaDominante.cantidad_paso, 10) || min || 1;
                 let bloques = Math.floor(cantNum / paso);
+                let factorRegalo = (beneficio > 0) ? parseInt(beneficio, 10) : 1;
+
                 if (bloques > 0) {
-                    propuesta.regalosCalculados = bloques * 1;
-                    propuesta.mensaje = `Bonificación: Otorgar ${propuesta.regalosCalculados} unidad(es) GRATIS`;
+                    propuesta.regalosCalculados = bloques * factorRegalo;
+
+                    if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
+                        propuesta.modoBonificacion = 'eleccion_libre';
+                        propuesta.mensaje = `Bonificación Libre Elección: ${propuesta.regalosCalculados} unidad(es) GRATIS a elegir`;
+                    } else if (reglaDominante.producto_bonificacion_id) {
+                        propuesta.modoBonificacion = 'producto_fijo';
+                        let nombreRegalo = (reglaDominante.producto_bonificado && reglaDominante.producto_bonificado.nombre)
+                            ? reglaDominante.producto_bonificado.nombre
+                            : 'Producto Bonificado #' + reglaDominante.producto_bonificacion_id;
+                        propuesta.mensaje = `Bonificación Cruzada: ${propuesta.regalosCalculados} x ${nombreRegalo} GRATIS`;
+                    } else {
+                        propuesta.modoBonificacion = 'mismo_producto';
+                        propuesta.mensaje = `Bonificación Mismo Producto: ${propuesta.regalosCalculados} unidad(es) GRATIS`;
+                    }
                 }
             }
-            // 💡 EXTENSIBLE: Si en el futuro agregas un tipo_regla llamado 'cupon_promocional', simplemente
-            // agregas un "else if (tipoFamilia === 'cupon_promocional')" aquí dentro para procesar su matemática.
 
-            // Guardamos la propuesta final usando el nombre de la familia como la llave del objeto
             resultado.propuestasPorFamilia[tipoFamilia] = propuesta;
         }
     });
 
     return resultado;
 }
-
 
 
     $(document).ready(function() {
@@ -742,24 +875,20 @@ $('#comprobante_id').on('change', function() {
     var comprobanteId = $(this).val();
     if (comprobanteId) {
         $.ajax({
-            url: '/compras/detalles/' + comprobanteId, // Removida la concatenación vacía al final
+            url: '/compras/detalles/' + comprobanteId,
             type: 'GET',
             success: function(response) {
                 var detalles = response.detalles;
                 var tableBody = $('#detalle_tbody');
                 tableBody.empty();
 
-                // === ¡SOLUCIÓN AQUÍ! Reiniciar los arreglos globales ===
                 formulas = [];
                 monto = [];
                 cuenta = [];
                 tipo = [];
-                formula = ''; // Si es una variable de texto global
-                // ======================================================
+                formula = '';
 
-                // Iterar sobre los detalles y agregar filas a la tabla
                 $.each(detalles, function(index, detalle) {
-
                     var row = '<tr>' +
                         '<td></td>' +
                         '<td></td>' +
@@ -769,20 +898,15 @@ $('#comprobante_id').on('change', function() {
                         '<td>' + detalle.Naturaleza + '</td>' +
                         '</tr>';
                     tableBody.append(row);
-                    
-                    // Ahora se llenan de forma segura desde el índice 0
+
                     formulas[index] = detalle.formula;
                     monto[index] = detalle.valorminimo;
                     cuenta[index] = detalle.cuenta_contable_nombre;
                     tipo[index] = detalle.Naturaleza;
                     formula = detalle.formuladoc;
-
-                    // Nota: Si sumarArreglos procesa TODO el arreglo, 
-                    // quizás quieras moverlo afuera del $.each, justo después del bucle
-                    sumarArreglos(formulas, monto);
                 });
 
-                llenarTablaventas();
+                recalcularYRedibujarVenta();
             },
             error: function(xhr, status, error) {
                 console.error("Error al cargar los detalles:", error);
@@ -951,27 +1075,30 @@ if (comprobanteId) {
             Swal.fire('¡Éxito!', res.success, 'success')
                 .then(() => location.href = "{{ route('ventas.index') }}");
         },
-error: function(xhr) {
-    let mensaje = "Error al guardar";
-    
-    if (xhr.status === 422) {
-        // Captura los errores de validación de Laravel
-        let errores = xhr.responseJSON.errors;
-        mensaje = "Faltan campos obligatorios:<br><ul>";
-        $.each(errores, function(key, value) {
-            mensaje += "<li>" + value[0] + "</li>";
-        });
-        mensaje += "</ul>";
-    } else if (xhr.responseJSON && xhr.responseJSON.error) {
-        mensaje = xhr.responseJSON.error;
-    }
+        error: function(xhr) {
+            guardandoVenta = false;              // 👈 Libera la bandera de bloqueo
+            $('#guardar').prop('disabled', false); // 👈 Rehabilita el botón "Realizar venta"
 
-    Swal.fire({
-        icon: 'error',
-        title: 'Error de Validación',
-        html: mensaje // Usamos 'html' para que se vea la lista
-    });
-}
+            let mensaje = "Error al guardar";
+            
+            if (xhr.status === 422) {
+                let errores = xhr.responseJSON.errors;
+                mensaje = "Faltan campos obligatorios:<br><ul>";
+                $.each(errores, function(key, value) {
+                    mensaje += "<li>" + value[0] + "</li>";
+                });
+                mensaje += "</ul>";
+            } else if (xhr.responseJSON && xhr.responseJSON.error) {
+                mensaje = xhr.responseJSON.error;
+            }
+
+            Swal.fire({
+                icon: 'error',
+                title: 'Error de Validación',
+                html: mensaje
+            });
+        }
+
 
     });
 });
@@ -1013,12 +1140,11 @@ function agregarProducto(e) {
         return false;
     }
 
-    // 1. Extraer el ID numérico puro como un entero base 10
     let dataProducto = rawValue.split('-');
-    let idProducto = parseInt(dataProducto[0], 10).toString(); 
-    
+    let idProducto = String(parseInt(dataProducto[0], 10)).trim();
+
     let optionActiva = $('#producto_id').find('option:selected');
-    let nameProducto = optionActiva.text().split(' - ')[0].trim(); // Solo el nombre limpio
+    let nameProducto = optionActiva.text().split(' - ')[0].trim();
 
     let cantidadInput = $('#cantidad').val();
     let precioVentaInput = $('#precio_venta').val();
@@ -1027,7 +1153,7 @@ function agregarProducto(e) {
 
     if (comprobante === "") {
         alert("Por favor, seleccione un comprobante.");
-        return false; 
+        return false;
     }
 
     let cantNum = parseInt(cantidadInput, 10);
@@ -1039,8 +1165,7 @@ function agregarProducto(e) {
         return false;
     }
 
-    // 2. Buscar si el ID ya existe en el carrito
-    let indexExiste = producto.indexOf(productoKey(idProducto));
+    let indexExiste = producto.indexOf(idProducto);
 
     if (indexExiste !== -1) {
         let nuevaCantidadTotal = parseInt(Cantidad[indexExiste], 10) + cantNum;
@@ -1048,14 +1173,13 @@ function agregarProducto(e) {
             showModal('La cantidad acumulada supera el stock disponible');
             return false;
         }
-        Cantidad[indexExiste] = nuevaCantidadTotal; // Suma y acumula en la misma fila
+        Cantidad[indexExiste] = nuevaCantidadTotal;
     } else {
         if (cantNum > stockNum) {
             showModal('La cantidad supera el stock disponible');
             return false;
         }
-        // Insertar registro nuevo
-        producto.push(productoKey(idProducto));
+        producto.push(idProducto);
         nombre.push(nameProducto);
         Cantidad.push(cantNum);
         precioventa.push(precioBase);
@@ -1064,10 +1188,10 @@ function agregarProducto(e) {
         subiva.push(0);
     }
 
-    // Ejecutar recálculo masivo centralizado
     recalcularYRedibujarVenta();
     limpiarCampos();
 }
+
 
 
 
@@ -1202,11 +1326,13 @@ function agregarProductoScanner(sku, cantidadAñadir) {
     }
 }
 
+function productoKey(id) {
+    return String(id).trim();
+}
 
 function recalcularYRedibujarVenta() {
     var tableBody = $('#tabla_detalle_tbody');
     tableBody.empty();
-    // Limpiar contenedor físico de la vista
 
     sumas = 0;
     total = 0;
@@ -1214,6 +1340,8 @@ function recalcularYRedibujarVenta() {
     cont = 0;
 
     let pausarPorConfirmacion = false;
+    let bonificacionesFijasPendientes = [];
+    let cuposLibreEleccionActivos = {};
 
     $.each(producto, function(index, idProd) {
         if (!idProd || idProd === "" || pausarPorConfirmacion)
@@ -1230,29 +1358,27 @@ function recalcularYRedibujarVenta() {
         });
         let reglasColeccion = optionItem.data('reglas') || [];
 
-
-        // 1. Obtener el mapa dinámico de propuestas del motor
         let analisis = evaluarReglasPrecio(reglasColeccion, cantAcumulada, precioBase);
-        
-        // 2. Inicializar las variables contables base de consolidación de cascada
+
         let precioUnitarioCascada = precioBase;
         let descuentosEfectivoCascada = 0;
-        let unidadesRegaloCascada = 0;
+        let unidadesRegaloMismoProducto = 0;
         let tagsPromosAplicadas = [];
+        let botonLibreEleccionHtml = '';
+        let reglaIdAplicada = [];
 
-        // 3. RECORRER E INTERCEPTAR DINÁMICAMENTE CADA FAMILIA CALIFICADA
         $.each(analisis.propuestasPorFamilia, function(nombreFamilia, datosPropuesta) {
-            if (pausarPorConfirmacion) return false; 
+            if (pausarPorConfirmacion) return false;
 
-            let tokenDecision = idProd + "_" + nombreFamilia + "_" + cantAcumulada;
+            let tokenDecision = idProdStr + "_" + nombreFamilia + "_" + cantAcumulada;
 
             if (datosPropuesta.requiereConfirmacion === 1) {
                 if (promocionesAceptadas[tokenDecision] === undefined) {
                     pausarPorConfirmacion = true;
-                    
+
                     Swal.fire({
                         title: 'Confirmar Promoción',
-                        html: `Se detectó un beneficio para la familia <b>${nombreFamilia}</b>:<br><b>${datosPropuesta.mensaje}</b> por la regla <b>${datosPropuesta.nombre}</b>.<br>¿Desea aplicarlo a la venta?`,
+                        html: `Se detectó un beneficio para <b>${nameProd}</b>:<br><b>${datosPropuesta.mensaje}</b> (${datosPropuesta.nombre}).<br>¿Desea aplicarlo a la venta?`,
                         icon: 'question',
                         showCancelButton: true,
                         confirmButtonColor: '#198754',
@@ -1261,12 +1387,12 @@ function recalcularYRedibujarVenta() {
                         cancelButtonText: 'No, precio regular',
                         allowOutsideClick: false
                     }).then((result) => {
-                        promocionesAceptadas[tokenDecision] = !!result.isConfirmed; 
-                        recalcularYRedibujarVenta(); 
+                        promocionesAceptadas[tokenDecision] = !!result.isConfirmed;
+                        recalcularYRedibujarVenta();
                     });
-                    return false; 
+                    return false;
                 }
-                
+
                 if (promocionesAceptadas[tokenDecision] === true) {
                     inyectarBeneficioAFase(datosPropuesta);
                 }
@@ -1275,34 +1401,261 @@ function recalcularYRedibujarVenta() {
             }
         });
 
+
+
+
+$(document).on('input', '#buscadorBonificacion', function() {
+    window.renderizarListaProductosBonificacion($(this).val());
+});
+
+window.seleccionarProductoBonificacion = function(
+    productoId,
+    nombreProd,
+    precioLista,
+    stockRealDisponible
+) {
+
+    if (!contextoBonificacionActual) {
+        return;
+    }
+
+    if (stockRealDisponible <= 0) {
+        showModal('Sin stock disponible para regalar este producto.');
+        return;
+    }
+
+    let existente = bonificacionesElegidas.find(
+        b =>
+            b.claveCupo === contextoBonificacionActual.claveCupo &&
+            b.productoId === productoId
+    );
+
+    if (existente) {
+
+        existente.cantidad += 1;
+
+    } else {
+
+        bonificacionesElegidas.push({
+
+            claveCupo: contextoBonificacionActual.claveCupo,
+
+            productoId: productoId,
+
+            nombre: nombreProd,
+
+            precioLista: precioLista,
+
+            cantidad: 1,
+
+            reglaId: contextoBonificacionActual.reglaId
+
+        });
+
+    }
+
+    contextoBonificacionActual.disponibles--;
+
+    if (contextoBonificacionActual.disponibles <= 0) {
+
+        Swal.close();
+
+    } else {
+
+        $('#infoCupoBonificacion').html(
+            `Por la compra de <b>${contextoBonificacionActual.origenNombre}</b>,
+            te quedan <b>${contextoBonificacionActual.disponibles}</b>
+            unidad(es) por elegir.`
+        );
+
+        window.renderizarListaProductosBonificacion(
+            $('#buscadorBonificacion').val()
+        );
+    }
+
+    recalcularYRedibujarVenta();
+};
+
+window.abrirModalBonificacion = function(claveCupo, origenId, origenNombre, maxUnidades) {
+    let yaElegidas = bonificacionesElegidas
+        .filter(b => b.claveCupo === claveCupo)
+        .reduce((acc, item) => acc + item.cantidad, 0);
+
+    let disponibles = maxUnidades - yaElegidas;
+    if (disponibles <= 0) {
+        showModal('Ya has asignado todas las unidades gratis disponibles para esta promoción.', 'info');
+        return;
+    }
+
+contextoBonificacionActual = {
+    claveCupo: claveCupo,
+    origenId: origenId,
+    origenNombre: origenNombre,
+    maxUnidades: maxUnidades,
+    disponibles: disponibles,
+
+    reglaId: parseInt(
+        claveCupo.split('_')[1]
+    )
+};
+
+    Swal.fire({
+        title: '🎁 Seleccionar Producto Gratis (Q0.00)',
+        width: '750px',
+        html: `
+            <div class="alert alert-info py-2 mb-2 text-start" id="infoCupoBonificacion">
+                Por la compra de <b>${origenNombre}</b>, puedes elegir hasta <b>${disponibles} unidad(es)</b> sin costo (Q0.00).
+            </div>
+            <input type="text" id="buscadorBonificacion" class="form-control mb-2" placeholder="Buscar producto por nombre o código...">
+            <div class="table-responsive" style="max-height: 300px; overflow-y: auto;">
+                <table class="table table-sm table-hover align-middle text-start">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Producto</th>
+                            <th class="text-center">Stock</th>
+                            <th class="text-end">Precio Lista</th>
+                            <th class="text-center">Acción</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tbodyProductosBonificacion"></tbody>
+                </table>
+            </div>
+        `,
+        showConfirmButton: false,
+        showCloseButton: true,
+        didOpen: () => {
+            window.renderizarListaProductosBonificacion('');
+            const inputBuscador = document.getElementById('buscadorBonificacion');
+            if (inputBuscador) {
+                inputBuscador.focus();
+                inputBuscador.addEventListener('input', function() {
+                    window.renderizarListaProductosBonificacion(this.value);
+                });
+            }
+        }
+    });
+};
+
+window.renderizarListaProductosBonificacion = function(filtro) {
+    let tbody = $('#tbodyProductosBonificacion');
+    tbody.empty();
+    let texto = (filtro || '').toLowerCase().trim();
+    let encontrados = 0;
+
+    $('#producto_id option').each(function() {
+        let val = $(this).val();
+        if (!val) return;
+
+        let idProd = String(val).split('-')[0].trim();
+        let nombreProd = $(this).text().split(' - ')[0].trim();
+        let stock = parseInt($(this).data('stock'), 10) || 0;
+        let precio = parseFloat($(this).data('precio')) || 0;
+
+        if (stock <= 0) return;
+        if (texto !== '' && !nombreProd.toLowerCase().includes(texto) && !idProd.includes(texto)) {
+            return;
+        }
+
+        let cantEnCarrito = 0;
+        let idxCarrito = producto.indexOf(idProd);
+        if (idxCarrito !== -1) {
+            cantEnCarrito += parseInt(Cantidad[idxCarrito], 10) || 0;
+        }
+        let cantEnRegalos = bonificacionesElegidas
+            .filter(b => b.productoId === idProd)
+            .reduce((acc, item) => acc + item.cantidad, 0);
+
+        let stockRealDisponible = stock - cantEnCarrito - cantEnRegalos;
+        if (stockRealDisponible <= 0) return;
+
+        encontrados++;
+        let fila = `
+            <tr>
+                <td>${nombreProd}</td>
+                <td class="text-center"><span class="badge bg-secondary">${stockRealDisponible}</span></td>
+                <td class="text-end">Q.${precio.toFixed(2)}</td>
+                <td class="text-center">
+                    <button type="button" class="btn btn-sm btn-success" 
+                        onclick="seleccionarProductoBonificacion('${idProd}', '${nombreProd.replace(/'/g, "\\'")}', ${precio}, ${stockRealDisponible})">
+                        + Elegir 1
+                    </button>
+                </td>
+            </tr>
+        `;
+        tbody.append(fila);
+    });
+
+    if (encontrados === 0) {
+        tbody.append('<tr><td colspan="4" class="text-center text-muted">No hay productos con stock disponible</td></tr>');
+    }
+};
+
+
+
+window.quitarBonificacionLibre = function(idxBonif) {
+    bonificacionesElegidas.splice(idxBonif, 1);
+    recalcularYRedibujarVenta();
+};
+
+
         function inyectarBeneficioAFase(prop) {
+            
+            if (prop.reglaId) {
+                reglaIdAplicada.push(prop.reglaId);
+            }
+
             if (prop.precioCalculado < precioUnitarioCascada) {
                 precioUnitarioCascada = prop.precioCalculado;
             }
             descuentosEfectivoCascada += prop.descuentoEfectivoCalculado;
-            // 🔥 CORREGIDO: Asignación directa del volumen de regalos determinado en la Fase 3 del motor
-            unidadesRegaloCascada = prop.regalosCalculados > 0 ? prop.regalosCalculados : unidadesRegaloCascada;
             
+
+            if (prop.tipo_regla === 'bonificacion' && prop.regalosCalculados > 0) {
+                if (prop.modoBonificacion === 'mismo_producto') {
+                    unidadesRegaloMismoProducto = prop.regalosCalculados;
+                } else if (prop.modoBonificacion === 'producto_fijo') {
+                    bonificacionesFijasPendientes.push({
+                        origenId: idProdStr,
+                        reglaId: prop.reglaId,
+                        reglaNombre: prop.nombre,
+                        productoBonifId: String(prop.producto_bonificacion_id),
+                        cantidadRegalo: prop.regalosCalculados
+                    });
+                } else if (prop.modoBonificacion === 'eleccion_libre') {
+                    let claveCupo = idProdStr + "_" + prop.reglaId;
+                    cuposLibreEleccionActivos[claveCupo] = prop.regalosCalculados;
+
+                    let elegidasActuales = bonificacionesElegidas
+                        .filter(b => b.claveCupo === claveCupo)
+                        .reduce((acc, item) => acc + item.cantidad, 0);
+
+                    let disponibles = prop.regalosCalculados - elegidasActuales;
+                    if (disponibles < 0) disponibles = 0;
+
+                    botonLibreEleccionHtml += `
+                        <div class="mt-1">
+                            <button type="button" class="btn btn-sm btn-success" 
+                                onclick="abrirModalBonificacion('${claveCupo}', '${idProdStr}', '${nameProd.replace(/'/g, "\\'")}', ${prop.regalosCalculados})">
+                                🎁 Elegir Gratis (${disponibles} disp. de ${prop.regalosCalculados})
+                            </button>
+                        </div>`;
+                }
+            }
+
             tagsPromosAplicadas.push(prop.nombre);
         }
 
-        if (pausarPorConfirmacion) return false; 
+        if (pausarPorConfirmacion) return false;
 
-        // =========================================================================
-        // 📊 CONSOLIDACIÓN NETO EN CASCADA COMPUESTA CORREGIDA
-        // =========================================================================
         let costoTotalOrdinarioLista = precioBase * cantAcumulada;
-        
-        let unidadesACobrarNetas = cantAcumulada - unidadesRegaloCascada;
+        let unidadesACobrarNetas = cantAcumulada - unidadesRegaloMismoProducto;
         if (unidadesACobrarNetas < 0) unidadesACobrarNetas = 0;
 
         let subtotalCalculadoRenglon = round(unidadesACobrarNetas * precioUnitarioCascada) - descuentosEfectivoCascada;
         if (subtotalCalculadoRenglon < 0) subtotalCalculadoRenglon = 0;
 
         let descuentoTotalAhorrado = round(costoTotalOrdinarioLista - subtotalCalculadoRenglon);
-        let precioVisualProrrateado = round(subtotalCalculadoRenglon / cantAcumulada);
 
-        // Guardar en arreglos de memoria contable locales
         subtotal[index] = subtotalCalculadoRenglon;
         Descuento[index] = descuentoTotalAhorrado;
         subiva[index] = CalcularFormula(formula, subtotalCalculadoRenglon);
@@ -1313,28 +1666,78 @@ function recalcularYRedibujarVenta() {
 
         let nombreVisualCelda = nameProd;
         if (tagsPromosAplicadas.length > 0) {
-            nombreVisualCelda += ` <small class="text-success d-block font-weight-bold">✓ Promo: ${tagsPromosAplicadas.join(' + ')}</small>`;
+            nombreVisualCelda += ` <small class="text-success d-block fw-bold">✓ Promo: ${tagsPromosAplicadas.join(' + ')}</small>`;
         }
+        if (unidadesRegaloMismoProducto > 0) {
+            nombreVisualCelda += ` <small class="badge bg-info text-dark">Incluye ${unidadesRegaloMismoProducto} gratis</small>`;
+        }
+        nombreVisualCelda += botonLibreEleccionHtml;
 
-        // Renderizado del renglón en la tabla HTML
         let fila = '<tr id="fila' + cont + '">' +
             '<th>' + (cont + 1) + '</th>' +
-            '<td><input type="hidden" name="arrayidproducto[]" value="' + idProd + '">' + nombreVisualCelda + '</td>' +
+            
+            '<td>' + '<input type="hidden" name="arrayidproducto[]" value="' + idProdStr + '">' + 
+                '<input type="hidden" name="arrayregla[]" value="' +
+                (reglaIdAplicada.length > 0
+                        ? reglaIdAplicada.join(',')
+                        : '') + '">' + nombreVisualCelda + '</td>' +
+
             '<td><input type="hidden" name="arraycantidad[]" value="' + cantAcumulada + '">' + cantAcumulada + '</td>' +
-            '<td><input type="hidden" name="arrayprecioventa[]" value="' + precioUnitarioCascada + '">' + precioUnitarioCascada + '</td>' +
-            '<td><input type="hidden" name="arraysubiva[]" value="' + subiva[index] + '">' + subiva[index] + '</td>' +
-            '<td><input type="hidden" name="arraydescuento[]" value="' + descuentoTotalAhorrado + '">' + descuentoTotalAhorrado + '</td>' +
+            '<td><input type="hidden" name="arrayprecioventa[]" value="' + precioUnitarioCascada + '">' + precioUnitarioCascada.toFixed(2) + '</td>' +
+            '<td><input type="hidden" name="arraysubiva[]" value="' + subiva[index] + '">' + subiva[index].toFixed(2) + '</td>' +
+            '<td><input type="hidden" name="arraydescuento[]" value="' + descuentoTotalAhorrado + '">' + descuentoTotalAhorrado.toFixed(2) + '</td>' +
             '<td>' + subtotalCalculadoRenglon.toFixed(2) + '</td>' +
-            '<td><button class="btn btn-danger" type="button" onClick="eliminarProducto(' + cont + ')"><i class="fa-solid fa-trash"></i></button></td>' +
+            '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarProducto(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>' +
             '</tr>';
 
         tableBody.append(fila);
-        cont++; 
+        cont++;
     });
 
-    if (pausarPorConfirmacion) return; 
+    if (pausarPorConfirmacion) return;
+    bonificacionesElegidas = bonificacionesElegidas.filter(b => cuposLibreEleccionActivos[b.claveCupo] !== undefined);
+    Object.keys(cuposLibreEleccionActivos).forEach(clave => {
+        let maxPermitido = cuposLibreEleccionActivos[clave];
+        let acumulado = 0;
+        bonificacionesElegidas = bonificacionesElegidas.filter(b => {
+            if (b.claveCupo !== clave) return true;
+            if (acumulado >= maxPermitido) return false;
+            if (acumulado + b.cantidad > maxPermitido) {
+                b.cantidad = maxPermitido - acumulado;
+            }
+            acumulado += b.cantidad;
+            return b.cantidad > 0;
+        });
+    });
 
-    // Renderizar contadores finales unificados del pie de la tabla
+
+
+    $.each(bonificacionesElegidas, function(idxBonif, itemLibre) {
+        let descuentoLibre = round(itemLibre.precioLista * itemLibre.cantidad);
+        sumas += itemLibre.cantidad;
+        cantidadarticulos += itemLibre.cantidad;
+
+        let filaLibre = '<tr class="table-success">' +
+            '<th>' + (cont + 1) + '</th>' +
+            '<td>' + '<input type="hidden" name="arrayidproducto[]" value="' + itemLibre.productoId + '">' +
+            '<input type="hidden" name="arrayregla[]" value="' + itemLibre.reglaId + '">' + itemLibre.nombre +
+            ' <span class="badge bg-success">🎁 REGALO LIBRE ELECCIÓN</span>' + '</td>' +
+            '<td><input type="hidden" name="arraycantidad[]" value="' + itemLibre.cantidad + '">' + itemLibre.cantidad + '</td>' +
+                        '<td><input type="hidden" name="arrayprecioventa[]" value="' +
+            itemLibre.precioLista +
+            '">' +
+            itemLibre.precioLista.toFixed(2) +
+            '</td>' +
+            '<td><input type="hidden" name="arraysubiva[]" value="0">0.00</td>' +
+            '<td><input type="hidden" name="arraydescuento[]" value="' + descuentoLibre + '">' + descuentoLibre.toFixed(2) + '</td>' +
+            '<td>0.00</td>' +
+            '<td><button class="btn btn-outline-danger btn-sm" type="button" onClick="quitarBonificacionLibre(' + idxBonif + ')"><i class="fa-solid fa-xmark"></i></button></td>' +
+            '</tr>';
+
+        tableBody.append(filaLibre);
+        cont++;
+    });
+
     IVA = CalcularFormula(formula, total);
 
     $('#sumas').html(sumas);
@@ -1348,9 +1751,6 @@ function recalcularYRedibujarVenta() {
     disableButtons();
 }
 
-function productoKey(id) {
-    return String(id).trim();
-}
 
 function agregarProductoScannerCam(sku) {
     if (!sku) return;
@@ -1767,6 +2167,171 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     });
 });
+
+        let peticionClienteActiva = null;
+
+        function esBuscadorCliente(inputEl) {
+            if (!inputEl || !inputEl.closest('.bs-searchbox')) return false;
+            let wrapper = inputEl.closest('.bootstrap-select');
+            if (wrapper && wrapper.querySelector('select#cliente_id')) return true;
+
+            let ariaControls = inputEl.getAttribute('aria-controls');
+            if (ariaControls) {
+                let btnCliente = document.querySelector('button[data-id="cliente_id"]');
+                if (btnCliente && btnCliente.getAttribute('aria-owns') === ariaControls) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Reconstruye el selectpicker de forma limpia (sin clonar <li>)
+        function reconstruirComboCliente(listaClientes, valorSeleccionado = null) {
+            let $select = $('#cliente_id');
+            let mapaClientes = new Map();
+
+            $select.find('option').each(function() {
+                let v = $(this).val();
+                if (v && v !== '') {
+                    mapaClientes.set(String(v), $(this).text().trim());
+                }
+            });
+
+            if (listaClientes && listaClientes.length > 0) {
+                listaClientes.forEach(function(cliente) {
+                    let idStr = String(cliente.id);
+                    let doc = (cliente.persona && cliente.persona.numero_documento) ? cliente.persona.numero_documento : '';
+                    let nombre = (cliente.persona && cliente.persona.razon_social) ? cliente.persona.razon_social : 'Sin Razón Social';
+                    mapaClientes.set(idStr, doc + ' - ' + nombre);
+                });
+            }
+
+            // Destruir por completo la instancia previa para eliminar cualquier clon del DOM
+            $select.selectpicker('destroy');
+            $select.empty();
+
+            mapaClientes.forEach(function(texto, idStr) {
+                $select.append('<option value="' + idStr + '">' + texto + '</option>');
+            });
+
+            $select.selectpicker();
+
+            if (valorSeleccionado !== null) {
+                $select.selectpicker('val', String(valorSeleccionado));
+            }
+        }
+
+        // NOTA: Eliminamos el listener 'input' que hacía refresh() tecla por tecla,
+        // porque bootstrap-select ya filtra nativamente por nombre y NIT sin duplicar.
+
+        // Captura de ENTER: busca en BD si no estaba en la lista; si existe selecciona, si no existe abre modal
+        document.addEventListener('keydown', function(event) {
+            if (event.key !== 'Enter' && event.keyCode !== 13) return;
+            if (!esBuscadorCliente(event.target)) return;
+
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+
+            let searchTerm = event.target.value.trim();
+            if (searchTerm === '') return;
+
+            if (peticionClienteActiva) peticionClienteActiva.abort();
+
+            peticionClienteActiva = $.ajax({
+                url: "{{ route('client.obtener') }}",
+                method: 'GET',
+                data: { search: searchTerm },
+                success: function(response) {
+                    if (response && response.length === 1) {
+                        // 1 coincidencia exacta: seleccionar y cerrar lista
+                        let c = response[0];
+                        reconstruirComboCliente([c], c.id);
+                    } else if (response && response.length > 1) {
+                        // Varias coincidencias: actualizar lista limpia y abrir dropdown para elegir
+                        reconstruirComboCliente(response);
+                        $('#cliente_id').selectpicker('toggle');
+                    } else {
+                        // 0 coincidencias: cerrar dropdown y abrir modal de registro rápido
+                        let btnCliente = document.querySelector('button[data-id="cliente_id"]');
+                        if (btnCliente && btnCliente.classList.contains('show')) {
+                            btnCliente.click();
+                        }
+
+                        let pareceNit = /^[0-9kK\-]+$/.test(searchTerm);
+                        $('#nuevo_numero_documento').val(pareceNit ? searchTerm : '');
+                        $('#nuevo_razon_social').val(pareceNit ? '' : searchTerm);
+                        $('#nuevo_direccion').val('Ciudad');
+                        $('#nuevo_telefono').val('');
+
+                        let modalEl = document.getElementById('modalNuevoCliente');
+                        if (modalEl) {
+                            let modalCliente = bootstrap.Modal.getOrCreateInstance(modalEl);
+                            modalCliente.show();
+                            setTimeout(() => {
+                                if (pareceNit) {
+                                    $('#nuevo_razon_social').trigger('focus');
+                                } else {
+                                    $('#nuevo_numero_documento').trigger('focus');
+                                }
+                            }, 350);
+                        }
+                    }
+                }
+            });
+        }, true);
+
+        // Guardar nuevo cliente desde el modal y dejarlo seleccionado
+        $(document).on('click', '#btnGuardarNuevoCliente', function() {
+            let numDoc = $('#nuevo_numero_documento').val().trim();
+            let razonSocial = $('#nuevo_razon_social').val().trim();
+
+            if (!numDoc || !razonSocial) {
+                Swal.fire('Campos requeridos', 'Ingrese el NIT/CUI y el Nombre o Razón Social.', 'warning');
+                return;
+            }
+
+            let $btn = $(this);
+            $btn.prop('disabled', true).text('Guardando...');
+
+            $.ajax({
+                url: "{{ route('clientes.storeRapido') }}",
+                method: 'POST',
+                data: {
+                    _token: "{{ csrf_token() }}",
+                    documento_id: $('#nuevo_documento_id').val(),
+                    numero_documento: numDoc,
+                    razon_social: razonSocial,
+                    direccion: $('#nuevo_direccion').val().trim() || 'Ciudad',
+                    telefono: $('#nuevo_telefono').val().trim()
+                },
+                success: function(res) {
+                    $btn.prop('disabled', false).text('Guardar y Seleccionar');
+
+                    if (res.success && res.cliente) {
+                        reconstruirComboCliente([{
+                            id: res.cliente.id,
+                            persona: {
+                                numero_documento: res.cliente.numero_documento,
+                                razon_social: res.cliente.razon_social
+                            }
+                        }], res.cliente.id);
+
+                        let modalEl = document.getElementById('modalNuevoCliente');
+                        let modalInst = bootstrap.Modal.getInstance(modalEl);
+                        if (modalInst) modalInst.hide();
+
+                        showModal('Cliente registrado y seleccionado', 'success');
+                    }
+                },
+                error: function(xhr) {
+                    $btn.prop('disabled', false).text('Guardar y Seleccionar');
+                    let msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Error al registrar cliente.';
+                    Swal.fire('Error', msg, 'error');
+                }
+            });
+        });
+
 </script>
 
 @endpush

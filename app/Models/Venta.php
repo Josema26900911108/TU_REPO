@@ -26,9 +26,13 @@ class Venta extends Model
     {
         return $this->belongsTo(Tienda::class, 'fkTienda', 'idTienda');
     }
-    public function productos(){
-        return $this->belongsToMany(Producto::class)->withTimestamps()
-        ->withPivot('cantidad','precio_venta','descuento');
+    
+    public function productos()
+    {
+        return $this->belongsToMany(Producto::class, 'producto_venta')
+            ->withPivot('cantidad', 'precio_venta', 'descuento', 'fkRegla', 'producto_origen_id')
+            ->withTimestamps();
     }
+
 
 }

@@ -23,6 +23,7 @@ use App\Models\Centro;
 use App\Models\Lotesalarma;
 use App\Models\User;
 use App\Models\MovimientoMateriales;
+use App\Models\Persona;
 use Maatwebsite\Excel\Facades\Excel;
 use MathParser\StdMathParser;
 use MathParser\Interpreting\Evaluator;
@@ -293,20 +294,23 @@ public function create()
     foreach ($productos as $producto) {
         $producto->reglas_json = $producto->reglasPrecios->map(function($regla) {
             return [
-                'id' => $regla->id,
-                'nombre' => $regla->nombre,
-                'tipo_regla' => $regla->tipo_regla,
-                'cantidad_minima' => $regla->cantidad_minima,
-                'cantidad_paso' => $regla->cantidad_paso,
-                'tipo_beneficio' => $regla->tipo_beneficio,
-                'valor_beneficio' => $regla->valor_beneficio,
-                'fecha_inicio' => $regla->fecha_inicio,
-                'fecha_fin' => $regla->fecha_fin,
-                'prioritaria' => $regla->prioritaria,
-                'requiere_confirmacion' => $regla->requiere_confirmacion
+                'id'                       => $regla->id,
+                'nombre'                   => $regla->nombre,
+                'tipo_regla'               => $regla->tipo_regla,
+                'cantidad_minima'          => $regla->cantidad_minima,
+                'cantidad_paso'            => $regla->cantidad_paso,
+                'tipo_beneficio'           => $regla->tipo_beneficio,
+                'valor_beneficio'          => $regla->valor_beneficio,
+                'producto_bonificacion_id' => $regla->producto_bonificacion_id, // 👈 Necesario para bonificación cruzada
+                'producto_bonificado'      => $regla->productoBonificado ? ['id' => $regla->productoBonificado->id, 'nombre' => $regla->productoBonificado->nombre] : null, // 👈 Nombre del regalo
+                'fecha_inicio'             => $regla->fecha_inicio,
+                'fecha_fin'                => $regla->fecha_fin,
+                'prioritaria'              => $regla->prioritaria,
+                'requiere_confirmacion'    => $regla->requiere_confirmacion
             ];
         })->toArray();
     }
+
 
     // Carga de clientes activos
     $clientes = Cliente::whereHas('persona', function ($query) {
@@ -332,7 +336,6 @@ public function posmobile($cliente_id)
     $clienteIdFinal = (int) $cliente_id;
     $fkTienda = session('user_fkTienda');
 
-    // CONSUlTA PROTEGIDA CONTRA DUPLICADOS POR MÚLTIPLES LOTES
     $productos = Producto::select(
             'productos.nombre',
             'productos.img_path',
@@ -346,14 +349,12 @@ public function posmobile($cliente_id)
             'l.cantidad as cantidad_lote',
             'productos.codigo'
         )
-        // 1. Traer el precio de venta más reciente de la tabla compra_producto
         ->join('compra_producto as cpr', function ($join) use ($fkTienda) {
             $join->on('cpr.id', '=', DB::raw("(SELECT id FROM compra_producto 
                 WHERE producto_id = productos.id 
                 AND fkTienda = $fkTienda 
                 ORDER BY created_at DESC, id DESC LIMIT 1)"));
         })
-        // 2. 🔥 SOLUCIÓN EN CASCADA: Traer ÚNICAMENTE el lote más próximo a expirar (Evita duplicados)
         ->leftJoin('lotesalarma as l', function ($join) use ($fkTienda) {
             $join->on('l.id', '=', DB::raw("(SELECT id FROM lotesalarma 
                 WHERE producto_id = productos.id 
@@ -361,84 +362,107 @@ public function posmobile($cliente_id)
                 AND fkTienda = $fkTienda 
                 ORDER BY fecha_vencimiento ASC, id ASC LIMIT 1)"));
         })
-        ->with(['reglasPrecios', 'modificadores'])
+        ->with(['reglasPrecios'])
         ->where('productos.fkTienda', $fkTienda)
         ->where('productos.estado', 1)
         ->where('productos.stock', '>', 0) 
         ->get();
 
-    // El mapeo de reglas_json y la consulta de comprobantes se quedan exactamente iguales
     foreach ($productos as $producto) {
         $producto->reglas_json = $producto->reglasPrecios->map(function($regla) {
             return [
-                'id' => $regla->id,
-                'nombre' => $regla->nombre,
-                'tipo_regla' => $regla->tipo_regla,
-                'cantidad_minima' => $regla->cantidad_minima,
-                'cantidad_paso' => $regla->cantidad_paso,
-                'tipo_beneficio' => $regla->tipo_beneficio,
-                'valor_beneficio' => $regla->valor_beneficio,
-                'fecha_inicio' => $regla->fecha_inicio,
-                'fecha_fin' => $regla->fecha_fin,
-                'prioritaria' => $regla->prioritaria,
-                'requiere_confirmacion' => $regla->requiere_confirmacion
+                'id'                       => $regla->id,
+                'nombre'                   => $regla->nombre,
+                'tipo_regla'               => $regla->tipo_regla,
+                'cantidad_minima'          => $regla->cantidad_minima,
+                'cantidad_paso'            => $regla->cantidad_paso,
+                'tipo_beneficio'           => $regla->tipo_beneficio,
+                'valor_beneficio'          => $regla->valor_beneficio,
+                'producto_bonificacion_id' => $regla->producto_bonificacion_id, // 👈 Necesario para bonificación cruzada
+                'producto_bonificado'      => $regla->productoBonificado ? ['id' => $regla->productoBonificado->id, 'nombre' => $regla->productoBonificado->nombre] : null, // 👈 Nombre del regalo
+                'fecha_inicio'             => $regla->fecha_inicio,
+                'fecha_fin'                => $regla->fecha_fin,
+                'prioritaria'              => $regla->prioritaria,
+                'requiere_confirmacion'    => $regla->requiere_confirmacion
             ];
         })->toArray();
     }
 
-    $comprobantes = DB::table('comprobantes')
-        ->where('fkTienda', $fkTienda)
-        ->where('ClaveVista', 'DV')
-        ->get();
 
     return view('venta.posmobil', [
-        'productos' => $productos,
-        'comprobantes' => $comprobantes,
+        'productos'  => $productos,
         'cliente_id' => $clienteIdFinal
     ]);
 }
 
 
-
-            public function posmobileCierre($cliente_id)
-    {
-
-  if (!Auth::check()) {
+public function posmobileCierre($cliente_id)
+{
+    if (!Auth::check()) {
         return redirect()->route('login');
     }
 
     $fkTienda = session('user_fkTienda');
-    $Estatus = session('user_estatus');
+    $idventa = (int) $cliente_id;
 
-
-
-    // 🔥 SUBQUERY ÚLTIMA COMPRA POR PRODUCTO
+    // 1. Subquery de productos que ya vienen en la preventa actual
     $subquery = DB::table('producto_venta')
         ->select('producto_id', DB::raw('MAX(created_at) as max_fecha'))
         ->where('fkTienda', $fkTienda)
-        ->where('venta_id', $cliente_id) // 🔥 FILTRAR POR VENTA ACTUAL
+        ->where('venta_id', $idventa)
         ->groupBy('producto_id')
         ->get();
 
-    // 🔥 PRODUCTOS CON ÚLTIMO PRECIO
-    $productos = Producto::join('compra_producto as cpr', function ($join) {
-            $join->on('cpr.producto_id', '=', 'productos.id');
+    // 2. Productos no vendidos (con último precio único y reglas de precio)
+    $productos = Producto::join('compra_producto as cpr', function ($join) use ($fkTienda) {
+            $join->on('cpr.id', '=', DB::raw("(SELECT id FROM compra_producto 
+                WHERE producto_id = productos.id 
+                AND fkTienda = $fkTienda 
+                ORDER BY created_at DESC, id DESC LIMIT 1)"));
         })
+        ->with(['reglasPrecios'])
         ->select(
             'productos.id',
             'productos.nombre',
             'productos.stock',
             'productos.codigo',
             'productos.descripcion',
-            DB::raw('COALESCE(cpr.precio_venta) as precio_venta')
+            'cpr.precio_venta'
         )
         ->where('productos.fkTienda', $fkTienda)
         ->where('productos.estado', 1)
         ->where('productos.stock', '>', 0)
-        ->whereNotIn('productos.id', $subquery->pluck('producto_id')) // Excluir productos ya en la venta
+        ->whereNotIn('productos.id', $subquery->pluck('producto_id'))
         ->get();
 
-    // 🔥 CABECERA + DETALLE DE VENTA
+    // Helper para estructurar las reglas de precio limpias para el frontend
+    $formatearReglas = function ($reglasColeccion) {
+        return $reglasColeccion->map(function ($regla) {
+            return [
+                'id'                       => $regla->id,
+                'nombre'                   => $regla->nombre,
+                'tipo_regla'               => $regla->tipo_regla,
+                'cantidad_minima'          => $regla->cantidad_minima,
+                'cantidad_paso'            => $regla->cantidad_paso,
+                'tipo_beneficio'           => $regla->tipo_beneficio,
+                'valor_beneficio'          => $regla->valor_beneficio,
+                'producto_bonificacion_id' => $regla->producto_bonificacion_id,
+                'producto_bonificado'      => $regla->productoBonificado
+                    ? ['id' => $regla->productoBonificado->id, 'nombre' => $regla->productoBonificado->nombre]
+                    : null,
+                'fecha_inicio'             => $regla->fecha_inicio,
+                'fecha_fin'                => $regla->fecha_fin,
+                'prioritaria'              => $regla->prioritaria,
+                'requiere_confirmacion'    => $regla->requiere_confirmacion,
+            ];
+        })->toArray();
+    };
+
+    foreach ($productos as $producto) {
+        $producto->reglas_json = $formatearReglas($producto->reglasPrecios);
+    }
+
+    // 3. Cabecera + Detalle de la preventa (incluyendo producto_origen_id)
     $ventacabecera = DB::table('ventas as v')
         ->join('producto_venta as pv', 'pv.venta_id', '=', 'v.id')
         ->join('clientes as cl', 'cl.id', '=', 'v.cliente_id')
@@ -448,6 +472,8 @@ public function posmobile($cliente_id)
         ->join('productos as pro', 'pro.id', '=', 'pv.producto_id')
         ->select(
             'v.id as idventa',
+            'pv.fkRegla',
+            'pv.producto_origen_id',
             'pro.nombre',
             'pro.descripcion',
             'pro.codigo',
@@ -471,18 +497,33 @@ public function posmobile($cliente_id)
             'pr.tipo_persona'
         )
         ->where('v.fkTienda', $fkTienda)
-        ->where('v.id', $cliente_id)
-        ->where('v.estado', 1) // 🔥 SOLO SI NO ESTÁ FACTURADA
+        ->where('v.id', $idventa)
+        ->where('v.estado', 1)
         ->get();
 
-                $comprobantes = Comprobante::with('tienda')
+    // Validar si la venta ya fue cerrada o no existe
+    if ($ventacabecera->isEmpty()) {
+        return redirect()->route('ventas.index')->with('error', 'La preventa no existe o ya fue facturada.');
+    }
+
+    // Adjuntar reglas_json a los productos que vienen en $ventacabecera
+    $productosCabeceraMap = Producto::with('reglasPrecios')
+        ->whereIn('id', $ventacabecera->pluck('id')->unique())
+        ->get()
+        ->keyBy('id');
+
+    foreach ($ventacabecera as $itemCabecera) {
+        $prodModel = $productosCabeceraMap->get($itemCabecera->id);
+        $itemCabecera->reglas_json = $prodModel ? $formatearReglas($prodModel->reglasPrecios) : [];
+    }
+
+    // 4. Comprobantes de Venta Directa (DV)
+    $comprobantes = Comprobante::with('tienda')
         ->where('fkTienda', $fkTienda)
-        ->where('ClaveVista','DV')
+        ->where('ClaveVista', 'DV')
         ->get();
 
-    $idventa = $cliente_id;
-
-    $cliente_id=$ventacabecera->first()->cliente_id;
+    $cliente_id = $ventacabecera->first()->cliente_id;
 
     return view('venta.posmobilCC', compact(
         'productos',
@@ -491,372 +532,401 @@ public function posmobile($cliente_id)
         'cliente_id',
         'comprobantes'
     ));
-
-        //return view('venta.posmobil', compact('productos', 'clientes', 'comprobantes'));
-        return view('venta.posmobil', compact('productos','cliente_id'));
-    }
-            public function storemobile(Request $request)
-    {
-        try{
-            DB::beginTransaction();
-
-            $fkTienda = session('user_fkTienda');
-            $Estatus = session('user_estatus');
-
-            //Llenar mi tabla venta
-            //$venta = Venta::create($request->validated());
-
-            $cliente_id=$request->cliente_id;
-            $user_id=$request->user_id;
-
-
-
-
-            //Llenar mi tabla venta_producto
-            //1. Recuperar los arrays
-            $arrayProducto_id = $request->get('arrayidproducto');
-            $arrayCantidad = $request->get('arraycantidad');
-            $arrayPrecioVenta = $request->get('arrayPrecioVenta');
-            $arrayDescuento = $request->get('arrayDescuento');
-            $arraySubtotal = $request->get('Subtotal');
-            $arrayTotalGeneral = $request->get('TotalGeneral');
-            $total=0;
-            $cont = 0;
-
-            $siseArray = count($arrayProducto_id);
-
-              $venta = Venta::create([
-                'fecha_hora'=>now(),
-                'total'=>floatval($arrayTotalGeneral),
-                'estado'=>1,
-                'cliente_id'=>$cliente_id,
-                'numero_comprobante'=>'N/A',
-                'impuesto'=>0,
-                'create_at'=>now(),
-                'update_at'=>now(),
-                'user_id'=>$user_id,
-                'fkTienda'=>$fkTienda,
-                'TipoFolio'=>'A',
-                'fkFolio' => 0,
-                'fkUserCreate' => $user_id,
-                'fkfactura' => '',
-            ]);
-
-
-
-
-            //2.Realizar el llenado
-            $siseArray = count($arrayProducto_id);
-            $cont = 0;
-
-            while($cont < $siseArray){
-                    if($arrayCantidad[$cont] > 0){
-
-
-                $venta->productos()->attach([
-                    $arrayProducto_id[$cont] => [
-                        'cantidad' => $arrayCantidad[$cont],
-                        'precio_venta' => $arrayPrecioVenta[$cont],
-                        'fkTienda'=>$fkTienda,
-                        'descuento' => $arrayDescuento[$cont],
-                    ]
-                ]);
-
-/*
-                $venta->productos()->syncWithoutDetaching([
-                    $arrayProducto_id[$cont] => [
-                        'cantidad' => $arrayCantidad[$cont],
-                        'precio_venta' => $arrayPrecioVenta[$cont],
-                        'descuento' => $arrayDescuento[$cont],
-                        'fkTienda',$fkTienda
-                    ]
-                ]);
-*/
-                //Actualizar stock
-                $producto = Producto::find($arrayProducto_id[$cont]);
-                $stockActual = $producto->stock;
-                $cantidad = intval($arrayCantidad[$cont]);
-
-                DB::table('productos')
-                ->where('id',$producto->id)
-                ->update([
-                    'stock' => $stockActual - $cantidad
-                ]);
 }
-                $cont++;
-            }
 
-            DB::commit();
-        }catch(Exception $e){
-            DB::rollBack();
-            return back()->withErrors($e->getMessage());
-        }
 
-        return redirect()->route('ventas.index')->with('success','Venta exitosa');
-    }
-public function CCstoremobile(Request $request)
-
+public function storemobile(Request $request)
 {
-    try {
-
-        if (!Auth::check()) {
-            return redirect()->route('login');
+    $lockKey = 'submit_mobile_venta_' . auth()->id();
+    if (!Cache::add($lockKey, true, 10)) {
+        if ($request->expectsJson() || $request->ajax()) {
+            return response()->json(['success' => false, 'message' => 'La preventa ya se está procesando. Por favor espera.'], 429);
         }
-            $lockKey = 'submit_venta_' . auth()->id();
+        return redirect()->back()->with('error', 'La preventa ya se está procesando. Por favor espera.');
+    }
 
-
-            $request->validate([
-        'comprobante_id' => 'required'
-    ]);
-
+    try {
         DB::beginTransaction();
 
-        $fkTienda = session('user_fkTienda');
-        $user_id = $request->user_id;
-
+        $fkTienda   = session('user_fkTienda') ?? Auth::user()->fkTienda;
         $cliente_id = $request->cliente_id;
-        $idventa = $request->idventa;
-        $comprobante_id = $request->comprobante_id;
+        $user_id    = $request->user_id ?? Auth::id();
 
-        $fecha_hora = now();
-        $total = $request->TotalGeneral;
-        $tipofolio = "A";
+        $arrayProducto_id     = $request->get('arrayidproducto', []);
+        $arrayProducto_origen = $request->get('arrayproducto_origen', []);
+        $arrayCantidad        = $request->get('arraycantidad', []);
+        $arrayPrecioVenta     = $request->get('arrayprecioventa', []);
+        $arrayDescuento       = $request->get('arraydescuento', []);
+        $arrayRegla           = $request->get('arrayregla', []);
+        $arrayTotalGeneral    = $request->get('TotalGeneral', 0);
 
-        // ARRAYS PRODUCTOS
-        $arrayProducto_id = $request->get('arrayidproducto');
-        $arrayCantidad = $request->get('arraycantidad');
-        $arrayPrecioVenta = $request->get('arrayPrecioVenta');
-        $arrayDescuento = $request->get('arrayDescuento');
-
-        // 🔥 GENERAR NÚMERO DE COMPROBANTE
-        $comprobantenomenclatura = Comprobante::findOrFail($comprobante_id);
-
-        $ultimoNumero = Venta::where('fkTienda', $fkTienda)
-        ->whereNot('numero_comprobante', 'N/A')
-            ->lockForUpdate()
-            ->count('numero_comprobante');
-
-
-
-        $numero_comprobante = ($ultimoNumero ? $ultimoNumero + 1 : 1)
-            . $tipofolio
-            . $comprobantenomenclatura->ClaveVista
-            . $comprobantenomenclatura->id;
-
-                  $ultimoNumero = Venta::where('fkTienda', $fkTienda)
-        ->where('numero_comprobante', $numero_comprobante)
-            ->lockForUpdate()
-            ->count('numero_comprobante');
-
-            if($ultimoNumero!=0){
-            $numero_comprobante = ($ultimoNumero ? $ultimoNumero + 1 : 1)
-            . $tipofolio
-            . $comprobantenomenclatura->ClaveVista
-            . $comprobantenomenclatura->id;
-            }
-            $impuestotal = $this->evaluarFormula($comprobantenomenclatura->formula, $total);
-
-        // 🔥 CREAR O ACTUALIZAR VENTA
-        if ($idventa == null) {
-
-            $venta = Venta::create([
-                'fecha_hora' => now(),
-                'impuesto' => $impuestotal,
-                'numero_comprobante' => $numero_comprobante,
-                'total' => $total,
-                'estado' => 1,
-                'comprobante_id' => $comprobante_id,
-                'cliente_id' => $cliente_id,
-                'fkUserCreate' => $user_id,
-                'fkUserCC' => $user_id,
-                'user_id' => $user_id,
-                'fkTienda' => $fkTienda,
-                'TipoFolio' => $tipofolio,
-                'fkFolio' => 0,
-                'fkfactura' => '',
-                'created_at' => now(),
-                'updated_at' => now()
-            ]);
-
-        } else {
-
-            $venta = Venta::findOrFail($idventa);
-        }
-
-        // 🔥 CREAR FOLIO CONTABLE
-        $folio = Folio::create([
-            'descripcion' => 'Venta n.' . $venta->id . ', total Q. ' . $total,
-            'cabecera' => 'Venta cerrada por caja',
-            'EstatusContable' => 'C',
-            'TipoFolio' => $tipofolio,
-            'FechaContabilizacion' => now(),
-            'fkComprobante' => $comprobante_id,
-            'fkUsuario' => $user_id,
-            'fkTienda' => $fkTienda,
-            'idOrigen' => $venta->id,
-            'TipoMovimiento' => 'V',
-            'created_at' => now(),
-            'updated_at' => now()
+        // 1. Crear cabecera de preventa (estado = 1, sin folio contable aún)
+        $venta = Venta::create([
+            'fecha_hora'         => now(),
+            'total'              => floatval($arrayTotalGeneral),
+            'estado'             => 1,
+            'cliente_id'         => $cliente_id,
+            'numero_comprobante' => 'N/A',
+            'impuesto'           => 0,
+            'user_id'            => $user_id,
+            'fkTienda'           => $fkTienda,
+            'TipoFolio'          => 'A',
+            'fkFolio'            => 0,
+            'fkUserCreate'       => $user_id,
+            'fkfactura'          => '',
         ]);
 
-        // 🔥 GENERAR DETALLE CONTABLE AUTOMÁTICO
-        $detallesComprobante = DB::table('detalle_comprobantes')
-            ->where('fkComprobante', $comprobante_id)
-            ->get();
+        // Pre-cargar reglas para respaldo de producto_origen_id
+        $reglasIds = collect($arrayRegla)->filter()->flatMap(fn($r) => explode(',', $r))->unique()->values();
+        $reglasMap = DB::table('reglas_precios')->whereIn('id', $reglasIds)->get()->keyBy('id');
 
-        foreach ($detallesComprobante as $detalle) {
+        // 2. Insertar detalle y ejecutar descontarLotesConTrazabilidad()
+        foreach ($arrayProducto_id as $cont => $productoId) {
+            $cantidad = isset($arrayCantidad[$cont]) ? intval($arrayCantidad[$cont]) : 0;
+            if ($cantidad <= 0) continue;
 
-            $formula = $detalle->formula; // ej: A*0.12
-            $cuenta_id = $detalle->fkCuentaContable;
-            $tipo = $detalle->Naturaleza;
+            $precioVenta     = isset($arrayPrecioVenta[$cont]) ? floatval($arrayPrecioVenta[$cont]) : 0;
+            $descuento       = isset($arrayDescuento[$cont]) ? floatval($arrayDescuento[$cont]) : 0;
+            $reglaRaw        = $arrayRegla[$cont] ?? null;
+            $subtotalRenglon = ($cantidad * $precioVenta) - $descuento;
+            $productoOrigenId = !empty($arrayProducto_origen[$cont]) ? $arrayProducto_origen[$cont] : null;
 
-            $monto = $this->evaluarFormula($formula, $total);
+            if ($productoOrigenId === null && !empty($reglaRaw)) {
+                foreach (explode(',', $reglaRaw) as $rId) {
+                    $regla = $reglasMap->get($rId);
+                    if (!$regla || $regla->tipo_regla !== 'bonificacion') continue;
 
-            DetalleFolio::create([
-                'Monto' => $monto,
-                'Naturaleza' => $tipo,
-                'fkCuenetaContable' => $cuenta_id,
-                'fkUsuario' => $user_id,
-                'fkTienda' => $fkTienda,
-                'fkFolio' => $folio->idFolio,
-                'created_at' => now(),
-                'updated_at' => now()
-            ]);
-        }
-
-        // 🔥 ACTUALIZAR VENTA
-
-                DB::table('ventas')->where('id', $venta->id)->update([
-            'impuesto' => $impuestotal,
-            'numero_comprobante' =>$numero_comprobante,
-            'total' => $total,
-            'estado' => 2,
-            'comprobante_id' => $comprobante_id,
-            'cliente_id' => $cliente_id,
-            'fkUserEdit' => $user_id,
-            'fkUserCC' => $user_id,
-
-            'created_at' => now(),
-            'updated_at' => now(),
-            'fkTienda' => $fkTienda,
-            'TipoFolio' => $tipofolio,
-            'fkFolio' => $folio->idFolio
-        ]);
-
-        // 🔥 MANEJO DE PRODUCTOS Y STOCK
-        $sizeArray = count($arrayProducto_id);
-
-        $productosOriginales = DB::table('producto_venta')
-            ->where('venta_id', $venta->id)
-            ->get()
-            ->keyBy('producto_id');
-
-        $productosProcesados = [];
-
-        for ($i = 0; $i < $sizeArray; $i++) {
-
-        if($arrayCantidad[$i]>0){
-
-            $productoId = $arrayProducto_id[$i];
-            $cantidadNueva = intval($arrayCantidad[$i]);
-            $precioVenta = $arrayPrecioVenta[$i];
-            $descuento = $arrayDescuento[$i];
-
-            $productosProcesados[] = $productoId;
-
-            if (isset($productosOriginales[$productoId])) {
-
-                $cantidadOriginal = intval($productosOriginales[$productoId]->cantidad);
-
-                if ($cantidadNueva < $cantidadOriginal) {
-
-                    $cantidadDevuelta = $cantidadOriginal - $cantidadNueva;
-
-                    DB::table('devoluciones_venta')->insert([
-                        'venta_id' => $venta->id,
-                        'producto_id' => $productoId,
-                        'cantidad_devuelta' => $cantidadDevuelta,
-                        'created_at' => now(),
-                        'updated_at' => now()
-                    ]);
-
-                    DB::table('productos')
-                        ->where('id', $productoId)
-                        ->increment('stock', $cantidadDevuelta);
+                    if (empty($regla->producto_bonificacion_id) && $regla->tipo_beneficio !== 'eleccion_libre') {
+                        $productoOrigenId = $productoId;
+                    } elseif ($subtotalRenglon <= 0) {
+                        $productoOrigenId = $regla->producto_id ?? collect($arrayProducto_id)
+                            ->first(function ($idCand, $idxCand) use ($arrayRegla, $rId, $arrayCantidad, $arrayPrecioVenta, $arrayDescuento) {
+                                $subCand = (intval($arrayCantidad[$idxCand]) * floatval($arrayPrecioVenta[$idxCand])) - floatval($arrayDescuento[$idxCand] ?? 0);
+                                return $subCand > 0 && in_array($rId, explode(',', $arrayRegla[$idxCand] ?? ''));
+                            });
+                    }
                 }
-
-                DB::table('producto_venta')
-                    ->where('venta_id', $venta->id)
-                    ->where('producto_id', $productoId)
-                    ->update([
-                        'cantidad' => $cantidadNueva,
-                        'precio_venta' => $precioVenta,
-                        'descuento' => $descuento,
-                        'fkTienda' => $fkTienda
-                    ]);
-
-            } else {
-
-                $venta->productos()->attach([
-                    $productoId => [
-                        'cantidad' => $cantidadNueva,
-                        'precio_venta' => $precioVenta,
-                        'fkTienda' => $fkTienda,
-                        'descuento' => $descuento,
-                    ]
-                ]);
-
-                DB::table('productos')
-                    ->where('id', $productoId)
-                    ->decrement('stock', $cantidadNueva);
             }
-        }
-        }
 
-        // 🔥 PRODUCTOS ELIMINADOS
-        foreach ($productosOriginales as $productoId => $productoOriginal) {
+            DB::table('producto_venta')->insert([
+                'venta_id'           => $venta->id,
+                'producto_id'        => $productoId,
+                'producto_origen_id' => $productoOrigenId,
+                'cantidad'           => $cantidad,
+                'precio_venta'       => $precioVenta,
+                'descuento'          => $descuento,
+                'fkTienda'           => $fkTienda,
+                'fkRegla'            => !empty($reglaRaw) ? $reglaRaw : null,
+                'created_at'         => now(),
+                'updated_at'         => now(),
+            ]);
 
-            if (!in_array($productoId, $productosProcesados)) {
+            // Descuento de stock, lotes FIFO y movimiento_materiales (clase 601)
+            $origenMov = $this->resolverOrigenMovimiento('preventa_movil', $reglaRaw, $productoOrigenId, $subtotalRenglon, $reglasMap);
+            $this->descontarLotesConTrazabilidad($venta->id, $productoId, $cantidad, $fkTienda, $origenMov);
 
-                $cantidadDevuelta = $productoOriginal->cantidad;
-
-                DB::table('devoluciones_venta')->insert([
-                    'venta_id' => $venta->id,
-                    'producto_id' => $productoId,
-                    'cantidad_devuelta' => $cantidadDevuelta,
-                    'created_at' => now(),
-                    'updated_at' => now()
-                ]);
-
-                DB::table('productos')
-                    ->where('id', $productoId)
-                    ->increment('stock', $cantidadDevuelta);
-
-                DB::table('producto_venta')
-                    ->where('venta_id', $venta->id)
-                    ->where('producto_id', $productoId)
-                    ->delete();
-            }
         }
 
         DB::commit();
-        Cache::forget($lockKey); 
-        // 🔥 GENERAR PDF
-        $rutaPdfPublica = asset('storage/recibos/recibo_' . $venta->id . '.pdf');
+        Cache::forget($lockKey);
 
-        return redirect()->route('ventas.show', ['venta' => $venta])
-            ->with('success', 'Venta exitosa')
-            ->with('pdf', $rutaPdfPublica);
+$urlDestino = route('piloto.despacho');
+
+if ($request->expectsJson() || $request->ajax()) {
+    return response()->json([
+        'success'     => true,
+        'message'     => "Operación realizada correctamente.",
+        'redirect_to' => $urlDestino,
+    ]);
+}
+
+return redirect($urlDestino)->with('success', 'Operación realizada correctamente.');
+
+
+
 
     } catch (\Exception $e) {
-
         DB::rollBack();
-        Cache::forget($lockKey); 
-        return response()->json(['error' => 'Error al al realizar la venta.'.$e->getMessage()], 500);
+        Cache::forget($lockKey);
 
+        if ($request->expectsJson() || $request->ajax()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Error al registrar preventa: ' . $e->getMessage(),
+            ], 422);
+        }
 
+        return back()->with('error', 'Error al registrar preventa: ' . $e->getMessage())->withErrors($e->getMessage());
     }
 }
+
+private function resolverOrigenMovimiento($origenDefault, $reglaRaw, $productoOrigenId, $subtotalRenglon, $reglasMap = null)
+{
+    // 1. Si es regalo/bonificación sin costo (cruzada o libre elección)
+    if ($productoOrigenId !== null && $subtotalRenglon <= 0) {
+        return 'bonificacion_venta';
+    }
+
+    // 2. Si aplicó una regla de precio (combo, escala, descuento fijo o bonificación en mismo producto)
+    if (!empty($reglaRaw)) {
+        if ($reglasMap) {
+            foreach (explode(',', $reglaRaw) as $rId) {
+                $regla = $reglasMap->get($rId);
+                if ($regla && $regla->tipo_regla === 'combo_mixto') {
+                    return 'combo_paquete';
+                }
+            }
+        }
+        return 'regla_precio_venta';
+    }
+
+    // 3. Flujo normal del canal (preventa_escritorio, cierre_venta_directa, etc.)
+    return $origenDefault;
+}
+
+public function CCstoremobile(Request $request)
+{
+    $lockKey = 'cierre_mobile_venta_' . auth()->id();
+    if (!Cache::add($lockKey, true, 10)) {
+        if ($request->expectsJson() || $request->ajax()) {
+            return response()->json(['success' => false, 'message' => 'El cierre ya se está procesando. Por favor espera.'], 429);
+        }
+        return redirect()->back()->with('error', 'El cierre ya se está procesando. Por favor espera.');
+    }
+
+    try {
+        if (!Auth::check()) return redirect()->route('login');
+
+        DB::beginTransaction();
+
+        $fkTienda     = session('user_fkTienda');
+        $user_id      = auth()->id();
+        $idventa      = (int) $request->idventa;
+        $tipofolio    = 'A';
+        $totalGeneral = round(floatval($request->input('TotalGeneral', 0)), 2);
+
+        $venta = Venta::where('id', $idventa)
+            ->where('fkTienda', $fkTienda)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        if ($venta->estado != 1) {
+            throw new \Exception("Esta preventa ya fue facturada o cerrada anteriormente.");
+        }
+
+        // 1. Generar número de comprobante e impuesto
+        $comprobante_id = $request->comprobante_id;
+        $comprobantenomenclatura = Comprobante::findOrFail($comprobante_id);
+        $ultimoNumero = Venta::where('fkTienda', $fkTienda)->lockForUpdate()->count();
+        $numero_comprobante = ($ultimoNumero + 1) . $tipofolio . $comprobantenomenclatura->ClaveVista . $comprobantenomenclatura->id;
+
+        $impuestoCalculado = 0;
+        if (!empty($comprobantenomenclatura->formuladoc) && $comprobantenomenclatura->formuladoc !== '0') {
+            $exprIva = str_replace('A', (string) $totalGeneral, $comprobantenomenclatura->formuladoc);
+            if (preg_match('/^[0-9\.\+\-\*\/\(\)\s]+$/', $exprIva)) {
+                $impuestoCalculado = round(eval("return ({$exprIva});"), 2);
+            }
+        }
+
+        $venta->update([
+            'cliente_id'         => $request->cliente_id,
+            'comprobante_id'     => $comprobante_id,
+            'numero_comprobante' => $numero_comprobante,
+            'impuesto'           => $impuestoCalculado,
+            'total'              => $totalGeneral,
+            'TipoFolio'          => $tipofolio,
+            'fkUserCC'           => $user_id,
+        ]);
+
+        // 2. Generar Folio y DetalleFolio Contable
+        $folio = Folio::create([
+            'descripcion'          => "Venta n.{$venta->id}, comprobante: {$venta->numero_comprobante}",
+            'cabecera'             => 'Venta cerrada desde móvil.',
+            'EstatusContable'      => 'C',
+            'TipoFolio'            => $tipofolio,
+            'FechaContabilizacion' => now(),
+            'fkComprobante'        => $venta->comprobante_id,
+            'fkUsuario'            => $user_id,
+            'fkTienda'             => $fkTienda,
+            'idOrigen'             => $venta->id,
+            'TipoMovimiento'       => 'V'
+        ]);
+
+        $cuentasComprobante = DB::table('detalle_comprobantes')
+            ->where('fkComprobante', $comprobante_id)
+            ->get();
+
+        foreach ($cuentasComprobante as $cc) {
+            $formulaCuenta = $cc->formula ?? 'A';
+            $exprCuenta = str_replace('A', (string) $totalGeneral, $formulaCuenta);
+            $montoCuenta = 0;
+
+            if (preg_match('/^[0-9\.\+\-\*\/\(\)\s]+$/', $exprCuenta)) {
+                $montoCuenta = round(eval("return ({$exprCuenta});"), 2);
+            }
+
+            DetalleFolio::create([
+                'Monto'             => $montoCuenta,
+                'Naturaleza'        => $cc->Naturaleza,
+                'fkCuenetaContable' => $cc->fkCuentaContable,
+                'fkUsuario'         => $user_id,
+                'fkTienda'          => $fkTienda,
+                'fkFolio'           => $folio->idFolio,
+                'created_at'        => now(),
+                'updated_at'        => now()
+            ]);
+        }
+
+        // 3. Preparar arreglos, reglas y mapa de origen_uso por producto
+        $arrayProducto_id     = $request->get('arrayidproducto', []);
+        $arrayProducto_origen = $request->get('arrayproducto_origen', []);
+        $arrayCantidad        = $request->get('arraycantidad', []);
+        $arrayPrecioVenta     = $request->get('arrayPrecioVenta', []);
+        $arrayDescuento       = $request->get('arrayDescuento', []);
+        $arrayRegla           = $request->get('arrayregla', []);
+
+        $reglasIds = collect($arrayRegla)->filter()->flatMap(fn($r) => explode(',', $r))->unique()->values();
+        $reglasMap = DB::table('reglas_precios')->whereIn('id', $reglasIds)->get()->keyBy('id');
+
+        $cantidadesOriginalesMap = DB::table('producto_venta')
+            ->where('venta_id', $venta->id)
+            ->select('producto_id', DB::raw('SUM(cantidad) as total_cant'))
+            ->groupBy('producto_id')
+            ->pluck('total_cant', 'producto_id')
+            ->toArray();
+
+        $cantidadesNuevasMap   = [];
+        $origenPorProductoMap  = [];
+        $lineasLimpias         = [];
+
+        foreach ($arrayProducto_id as $cont => $productoId) {
+            $cantidadNueva = intval($arrayCantidad[$cont] ?? 0);
+            if ($cantidadNueva <= 0) continue;
+
+            $precioVenta      = floatval($arrayPrecioVenta[$cont] ?? 0);
+            $descuento        = floatval($arrayDescuento[$cont] ?? 0);
+            $reglaRaw         = $arrayRegla[$cont] ?? null;
+            $subtotalRenglon  = ($cantidadNueva * $precioVenta) - $descuento;
+            $productoOrigenId = !empty($arrayProducto_origen[$cont]) ? $arrayProducto_origen[$cont] : null;
+
+            if ($productoOrigenId === null && !empty($reglaRaw)) {
+                foreach (explode(',', $reglaRaw) as $rId) {
+                    $regla = $reglasMap->get($rId);
+                    if (!$regla || $regla->tipo_regla !== 'bonificacion') continue;
+
+                    if (empty($regla->producto_bonificacion_id) && $regla->tipo_beneficio !== 'eleccion_libre') {
+                        $productoOrigenId = $productoId;
+                    } elseif ($subtotalRenglon <= 0) {
+                        $productoOrigenId = $regla->producto_id ?? collect($arrayProducto_id)
+                            ->first(function ($idCand, $idxCand) use ($arrayRegla, $rId, $arrayCantidad, $arrayPrecioVenta, $arrayDescuento) {
+                                $subCand = (intval($arrayCantidad[$idxCand]) * floatval($arrayPrecioVenta[$idxCand])) - floatval($arrayDescuento[$idxCand] ?? 0);
+                                return $subCand > 0 && in_array($rId, explode(',', $arrayRegla[$idxCand] ?? ''));
+                            });
+                    }
+                }
+            }
+
+            $cantidadesNuevasMap[$productoId] = ($cantidadesNuevasMap[$productoId] ?? 0) + $cantidadNueva;
+
+            // Resolver origen_uso ya con todas las variables definidas
+            $origenMov = $this->resolverOrigenMovimiento('cierre_venta_movil', $reglaRaw, $productoOrigenId, $subtotalRenglon, $reglasMap);
+            if (!isset($origenPorProductoMap[$productoId]) || $origenMov === 'bonificacion_venta') {
+                $origenPorProductoMap[$productoId] = $origenMov;
+            }
+
+            $lineasLimpias[] = [
+                'venta_id'           => $venta->id,
+                'producto_id'        => $productoId,
+                'producto_origen_id' => $productoOrigenId,
+                'cantidad'           => $cantidadNueva,
+                'precio_venta'       => $precioVenta,
+                'descuento'          => $descuento,
+                'fkTienda'           => $fkTienda,
+                'fkRegla'            => !empty($reglaRaw) ? $reglaRaw : null,
+                'created_at'         => now(),
+                'updated_at'         => now(),
+            ];
+        }
+
+        // 4. Conciliación neta de inventario (Devoluciones 653 vs Nuevos/Incrementos 601)
+        $todosLosProductosIds = array_unique(array_merge(array_keys($cantidadesOriginalesMap), array_keys($cantidadesNuevasMap)));
+
+        foreach ($todosLosProductosIds as $prodId) {
+            $cantOrig = intval($cantidadesOriginalesMap[$prodId] ?? 0);
+            $cantNuev = intval($cantidadesNuevasMap[$prodId] ?? 0);
+
+            if ($cantNuev < $cantOrig) {
+                $cantidadDevuelta = $cantOrig - $cantNuev;
+
+                // 1. Devolver stock/lotes y asentar movimiento 653 en movimiento_materiales
+                $this->devolverLotesTrazabilidad($venta->id, $prodId, $cantidadDevuelta, $fkTienda);
+
+                // 2. Registrar historial de devolución en devoluciones_venta
+                DB::table('devoluciones_venta')->insert([
+                    'venta_id'          => $venta->id,
+                    'producto_id'       => $prodId,
+                    'cantidad_devuelta' => $cantidadDevuelta,
+                    'created_at'        => now(),
+                    'updated_at'        => now(),
+                ]);
+            } elseif ($cantNuev > $cantOrig) {
+                $origenFinal = $origenPorProductoMap[$prodId] ?? 'cierre_venta_movil'; // o $canalBase en storeCC
+                $this->descontarLotesConTrazabilidad($venta->id, $prodId, $cantNuev - $cantOrig, $fkTienda, $origenFinal);
+            }
+        }
+
+
+        // 5. Reconstruir detalle limpio en producto_venta
+        DB::table('producto_venta')->where('venta_id', $venta->id)->delete();
+        if (!empty($lineasLimpias)) {
+            DB::table('producto_venta')->insert($lineasLimpias);
+        }
+
+        // 6. Finalizar venta y vincular folio contable
+        $venta->update([
+            'estado'  => 2,
+            'fkFolio' => $folio->idFolio
+        ]);
+
+        DB::commit();
+        Cache::forget($lockKey);
+
+        if ($request->expectsJson() || $request->ajax()) {
+            return response()->json([
+                'success'     => true,
+                'message'     => "Venta #{$venta->id} cerrada y contabilizada correctamente.",
+                'redirect_to' => route('ventas.show', $venta->id),
+            ]);
+        }
+
+        $urlDestino = route('piloto.despacho');
+
+if ($request->expectsJson() || $request->ajax()) {
+    return response()->json([
+        'success'     => true,
+        'message'     => "Operación realizada correctamente.",
+        'redirect_to' => $urlDestino,
+    ]);
+}
+
+return redirect($urlDestino)->with('success', 'Operación realizada correctamente.');
+
+
+    } catch (\Exception $e) {
+        DB::rollBack();
+        Cache::forget($lockKey);
+
+        if ($request->expectsJson() || $request->ajax()) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+
+return redirect()->back()->with('error', $e->getMessage());
+}
+}
+
 
 public function store(StoreVentaRequest $request)
 {
@@ -876,6 +946,7 @@ public function store(StoreVentaRequest $request)
         if (!$centro) {
             throw new Exception("El centro no está definido en la sesión.");
         }
+        
 
         // Generar número de comprobante con bloqueo de tabla
         $comprobante_id = $request->comprobante_id;
@@ -910,23 +981,72 @@ public function store(StoreVentaRequest $request)
         $arrayCantidad = $request->get('arraycantidad');
         $arrayPrecioVenta = $request->get('arrayprecioventa');
         $arrayDescuento = $request->get('arraydescuento');
+        $arrayRegla = $request->get('arrayregla');
+
+        Log::info([
+    'productos' => $arrayProducto_id,
+    'reglas' => $arrayRegla
+]);
+
+$reglasIds = collect($arrayRegla)
+    ->filter()
+    ->flatMap(fn($r) => explode(',', $r))
+    ->unique()
+    ->values();
+
+// Ajusta 'reglas_precios' al nombre real de tu tabla de reglas
+$reglasMap = DB::table('reglas_precios')
+    ->whereIn('id', $reglasIds)
+    ->get()
+    ->keyBy('id');
 
         // Procesar cada producto
         foreach ($arrayProducto_id as $cont => $productoId) {
             $cantidad = $arrayCantidad[$cont];
+            $reglaId = $arrayRegla[$cont];
+            $reglaRaw = $arrayRegla[$cont] ?? null;
+            $subtotalRenglon = ($arrayCantidad[$cont] * $arrayPrecioVenta[$cont]) - ($arrayDescuento[$cont] ?? 0);
+            $productoOrigenId = null;
+
+            if (!empty($reglaRaw)) {
+                foreach (explode(',', $reglaRaw) as $rId) {
+                    $regla = $reglasMap->get($rId);
+                    if (!$regla) continue;
+
+                    if ($regla->tipo_regla === 'bonificacion') {
+                        // Caso A: Bonificación del mismo producto
+                        if (empty($regla->producto_bonificacion_id) && $regla->tipo_beneficio !== 'eleccion_libre') {
+                            $productoOrigenId = $productoId;
+                        }
+                        // Caso B: Bonificación cruzada o libre elección (línea con subtotal 0)
+                        elseif ($subtotalRenglon <= 0) {
+                            $productoOrigenId = $regla->producto_id ?? collect($arrayProducto_id)
+                                ->first(function ($idCand, $idxCand) use ($arrayRegla, $rId, $arrayCantidad, $arrayPrecioVenta, $arrayDescuento) {
+                                    $subCand = ($arrayCantidad[$idxCand] * $arrayPrecioVenta[$idxCand]) - ($arrayDescuento[$idxCand] ?? 0);
+                                    $reglasCand = explode(',', $arrayRegla[$idxCand] ?? '');
+                                    return $subCand > 0 && in_array($rId, $reglasCand);
+                                });
+                        }
+                    }
+                }
+            }            
+
 
             // Registro en tabla pivote
-            $venta->productos()->attach([
-                $productoId => [
-                    'cantidad' => $cantidad,
-                    'precio_venta' => $arrayPrecioVenta[$cont],
-                    'fkTienda' => $fkTienda,
-                    'descuento' => $arrayDescuento[$cont],
-                ]
-            ]);
+                $venta->productos()->attach($productoId, [
+                    'cantidad'           => $arrayCantidad[$cont],
+                    'precio_venta'       => $arrayPrecioVenta[$cont],
+                    'descuento'          => $arrayDescuento[$cont] ?? 0,
+                    'fkTienda'           => $fkTienda,
+                    'fkRegla'            => !empty($reglaRaw) ? $reglaRaw : null,
+                    'producto_origen_id' => $productoOrigenId, // 👈 Campo nuevo
+                ]);
+
 
             // Lógica de inventario (Stock General y Lotes)
-            $this->descontarLotesConTrazabilidad($venta->id, $productoId, $cantidad, $fkTienda);
+            $origenMov = $this->resolverOrigenMovimiento('preventa_escritorio', $reglaRaw, $productoOrigenId, $subtotalRenglon, $reglasMap);
+            $this->descontarLotesConTrazabilidad($venta->id, $productoId, $cantidad, $fkTienda, $origenMov);
+
         }
 
         DB::commit();
@@ -942,44 +1062,133 @@ public function store(StoreVentaRequest $request)
     }
 }
 
-private function descontarLotesConTrazabilidad($ventaId, $productoId, $cantidadAMover, $fkTienda)
+private function descontarLotesConTrazabilidad($ventaId, $productoId, $cantidadAMover, $fkTienda, $origenUso = 'venta_directa')
 {
     $venta = Venta::findOrFail($ventaId);
     $producto = Producto::findOrFail($productoId);
     
     $cantidadOriginal = (int)$cantidadAMover;
+    $stockPrevio = (int)$producto->stock;
 
-    // --- CORRECCIÓN: Descuento atómico directo en la base de datos ---
-    // Usamos el Query Builder para asegurar que el cambio impacte de inmediato
+    // --- Descuento atómico directo en la base de datos ---
     DB::table('productos')->where('id', $productoId)->decrement('stock', $cantidadOriginal);
 
-    // CASO A: NO PERECEDERO (perecedero puede venir como string '0', 0 o false)
-        $centro = Centro::join('tienda', 'centro.id', '=', 'tienda.fkCentro')
-    ->where('tienda.idTienda', session('user_fkTienda')) // Filtro importante
-    ->select('centro.*', 'tienda.nombre as nombre_tienda')
-    ->first();
+    // Obtener datos del centro de la tienda activa
+    $centro = Centro::join('tienda', 'centro.id', '=', 'tienda.fkCentro')
+        ->where('tienda.idTienda', session('user_fkTienda'))
+        ->select('centro.*', 'tienda.nombre as nombre_tienda')
+        ->first();
 
+    $codigoCentro = session('centro') ?? ($centro->codigo ?? null);
+    $codigoAlmacen = session('centro') ?? ($centro->codigo ?? centroController::obtenerAlmacenPrincipal($fkTienda));
+
+    // =========================================================================
+    // CASO A: NO PERECEDERO (perecedero puede venir como string '0', 0 o false)
+    // =========================================================================
     if ($producto->perecedero == 0 || $producto->perecedero == '0') {
+        // Blindaje inverso (Perecedero -> No Perecedero):
+        // Si quedaron lotes abiertos de cuando era perecedero en esta tienda, cerrar su saldo en 0
+        $lotesResiduales = DB::table('lotesalarma')
+            ->where('producto_id', $productoId)
+            ->where('fkTienda', $fkTienda)
+            ->where('cantidad', '>', 0)
+            ->get();
+
+        foreach ($lotesResiduales as $loteRes) {
+            DB::table('lotesalarma')->where('id', $loteRes->id)->update([
+                'cantidad'   => 0,
+                'notificado' => 1,
+                'updated_at' => now()
+            ]);
+
+            MovimientoMateriales::create([
+                'fkTienda'              => $fkTienda,
+                'fkMateriales'          => $productoId,
+                'fkLotes'               => $loteRes->id,
+                'clase_movimiento'      => '562',
+                'tipo_movimiento'       => 'CIERRE_LOTE_NO_PERECEDERO',
+                'cantidad'              => $loteRes->cantidad * -1,
+                'documento_material'    => $venta->numero_comprobante,
+                'referencia'            => "Cierre automático lote residual -> Lote: ||{$loteRes->id}||",
+                'fecha_contabilizacion' => now(),
+                'centro'                => $codigoCentro,
+                'almacen'               => $codigoAlmacen,
+                'origen_uso'            => 'regularizacion_lote',
+                'unidad_medida_base'    => 'PZA',
+                'posicion_documento'    => 0
+            ]);
+        }
+
+        // Movimiento de venta sin lote (601) con el origen_uso clasificado
         MovimientoMateriales::create([
-            'fkTienda' => $fkTienda,
-            'fkMateriales' => $productoId,
-            'fkLotes' => null,
-            'clase_movimiento' => '601',
-            'tipo_movimiento' => 'VENTA',
-            'cantidad' => $cantidadOriginal * -1, 
-            'documento_material' => $venta->numero_comprobante,
-            'referencia' => "Vent ID: ||{$ventaId}||(No perecedero)||",
+            'fkTienda'              => $fkTienda,
+            'fkMateriales'          => $productoId,
+            'fkLotes'               => null,
+            'clase_movimiento'      => '601',
+            'tipo_movimiento'       => 'VENTA',
+            'cantidad'              => $cantidadOriginal * -1, 
+            'documento_material'    => $venta->numero_comprobante,
+            'referencia'            => "Vent ID: ||{$ventaId}||(No perecedero)||",
             'fecha_contabilizacion' => now(),
-            'centro' => session('centro') ?? $centro->codigo,
-            'almacen' => session('centro') ?? centroController::obtenerAlmacenPrincipal($fkTienda),
-            'origen_uso' => 'otros',
-            'unidad_medida_base' => 'PZA',
-            'posicion_documento' => 1
+            'centro'                => $codigoCentro,
+            'almacen'               => $codigoAlmacen,
+            'origen_uso'            => $origenUso,
+            'unidad_medida_base'    => 'PZA',
+            'posicion_documento'    => 1
         ]);
         return; 
     }
 
+    // =========================================================================
     // CASO B: PERECEDERO (Lotes FIFO)
+    // =========================================================================
+    // Blindaje directo (No Perecedero -> Perecedero y compras mixtas):
+    $cantidadEnLotes = (int) DB::table('lotesalarma')
+        ->where('producto_id', $productoId)
+        ->where('fkTienda', $fkTienda)
+        ->where('cantidad', '>', 0)
+        ->sum('cantidad');
+
+    $diferenciaSinLote = $stockPrevio - $cantidadEnLotes;
+
+    if ($diferenciaSinLote > 0) {
+        $nuevoLoteRegId = DB::table('lotesalarma')->insertGetId([
+            'producto_id'       => $productoId,
+            'numero_lote'       => 'L-' . date('Ymd') . '.REG.' . $productoId,
+            'cantidad'          => $diferenciaSinLote,
+            'fecha_vencimiento' => now()->addYear()->toDateString(),
+            'fkTienda'          => $fkTienda,
+            'notificado'        => 0,
+            'created_at'        => now(),
+            'updated_at'        => now()
+        ]);
+
+        MovimientoMateriales::create([
+            'fkTienda'              => $fkTienda,
+            'fkMateriales'          => $productoId,
+            'fkLotes'               => $nuevoLoteRegId,
+            'clase_movimiento'      => '561',
+            'tipo_movimiento'       => 'REGULARIZACION_LOTE',
+            'cantidad'              => $diferenciaSinLote,
+            'documento_material'    => $venta->numero_comprobante,
+            'referencia'            => "Regularización existencia previa sin lote -> Lote: ||{$nuevoLoteRegId}||",
+            'fecha_contabilizacion' => now(),
+            'centro'                => $codigoCentro,
+            'almacen'               => $codigoAlmacen,
+            'origen_uso'            => 'regularizacion_lote',
+            'unidad_medida_base'    => 'PZA',
+            'posicion_documento'    => 0
+        ]);
+
+        Log::info([
+            'evento'            => 'Regularización automática de lote por cambio a perecedero',
+            'producto_id'       => $productoId,
+            'lote_generado_id'  => $nuevoLoteRegId,
+            'cantidad_sin_lote' => $diferenciaSinLote
+        ]);
+    }
+
+    // Consultar lotes FIFO ordenados por vencimiento más próximo
     $lotes = DB::table('lotesalarma')
         ->where('producto_id', $productoId)
         ->where('fkTienda', $fkTienda)
@@ -989,12 +1198,7 @@ private function descontarLotesConTrazabilidad($ventaId, $productoId, $cantidadA
 
     $posicion = 1;
     $restante = $cantidadOriginal;
-    
-Log::info([
-    'producto' => $producto->nombre,
-    'cantidadSolicitada' => $cantidadOriginal,
-    'stockProducto' => $producto->stock,
-]);
+    $cantidadTomada = 0;
 
     foreach ($lotes as $lote) {
         if ($restante <= 0) break;
@@ -1014,41 +1218,93 @@ Log::info([
         ]);
 
         MovimientoMateriales::create([
-            'fkTienda' => $fkTienda,
-            'fkMateriales' => $productoId,
-            'fkLotes' => $lote->id,
-            'clase_movimiento' => '601',
-            'tipo_movimiento' => 'VENTA',
-            'cantidad' => $cantidadTomada * -1,
-            'documento_material' => $venta->numero_comprobante,
-            'referencia' => "Vent ID: ||{$ventaId}|| : (Lote: ||{$lote->id}||)",
+            'fkTienda'              => $fkTienda,
+            'fkMateriales'          => $productoId,
+            'fkLotes'               => $lote->id,
+            'clase_movimiento'      => '601',
+            'tipo_movimiento'       => 'VENTA',
+            'cantidad'              => $cantidadTomada * -1,
+            'documento_material'    => $venta->numero_comprobante,
+            'referencia'            => "Vent ID: ||{$ventaId}|| : (Lote: ||{$lote->id}||)",
             'fecha_contabilizacion' => now(),
-            'centro' => session('centro') ?? $centro->codigo,
-            'almacen' => session('centro') ?? $centro->codigo,
-            'origen_uso' => 'venta_directa',
-            'unidad_medida_base' => 'PZA',
-            'posicion_documento' => $posicion
+            'centro'                => $codigoCentro,
+            'almacen'               => $codigoAlmacen,
+            'origen_uso'            => $origenUso,
+            'unidad_medida_base'    => 'PZA',
+            'posicion_documento'    => $posicion
         ]);
 
         $restante -= $cantidadTomada;
         $posicion++;
-
-        Log::info([
-    'lote' => $lote->id,
-    'existenciaLote' => $lote->cantidad,
-    'restanteAntes' => $restante
-]);
     }
-    
-    Log::info([
-    'cantidadTomada' => $cantidadTomada,
-    'restanteDespues' => ($restante - $cantidadTomada)
-]);
 
     if ($restante > 0) {
         throw new \Exception("Stock insuficiente en lotes para: {$producto->nombre}. Faltan: {$restante}");
     }
 }
+
+
+public function obtener(Request $request)
+{
+    $search = trim($request->input('search', ''));
+
+    $query = Cliente::with('persona')
+        ->whereHas('persona', function ($q) use ($search) {
+            $q->where('estado', 1);
+            if ($search !== '') {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('razon_social', 'LIKE', "%{$search}%")
+                        ->orWhere('numero_documento', 'LIKE', "%{$search}%");
+                });
+            }
+        });
+
+    $clientes = $search === '' ? $query->limit(50)->get() : $query->limit(25)->get();
+
+    return response()->json($clientes);
+}
+
+public function storeRapido(Request $request)
+{
+    $request->validate([
+        'documento_id'     => 'required|integer',
+        'numero_documento' => 'required|string|max:20',
+        'razon_social'     => 'required|string|max:80',
+        'direccion'        => 'nullable|string|max:80',
+        'telefono'         => 'nullable|string|max:20',
+    ]);
+
+    return DB::transaction(function () use ($request) {
+        $persona = Persona::where('numero_documento', $request->numero_documento)->first();
+
+        if (!$persona) {
+            $persona = Persona::create([
+                'razon_social'     => $request->razon_social,
+                'direccion'        => $request->direccion ?: 'Ciudad',
+                'tipo_persona'     => 'natural',
+                'estado'           => 1,
+                'documento_id'     => $request->documento_id,
+                'numero_documento' => $request->numero_documento,
+                'telefono'         => $request->telefono,
+            ]);
+        }
+
+        $cliente = Cliente::firstOrCreate(
+            ['persona_id' => $persona->id],
+            ['fkTienda'   => session('user_fkTienda')]
+        );
+
+        return response()->json([
+            'success' => true,
+            'cliente' => [
+                'id'               => $cliente->id,
+                'numero_documento' => $persona->numero_documento,
+                'razon_social'     => $persona->razon_social,
+            ]
+        ]);
+    });
+}
+
 
 
     private function descontarDeLotes($ventaId, $productoId, $cantidad, $fkTienda) {
@@ -1133,7 +1389,46 @@ private function descontarLotesTrazabilidad($ventaId, $productoId, $cantidad, $f
 
 
 // Función para devolver stock a los lotes originales exactos
-private function devolverLotesTrazabilidad($ventaId, $productoId, $cantidadDevuelta, $fkTienda) {
+private function devolverLotesTrazabilidad($ventaId, $productoId, $cantidadDevuelta, $fkTienda)
+{
+    $venta = Venta::findOrFail($ventaId);
+    $producto = Producto::findOrFail($productoId);
+    $cantidadRestante = (int) $cantidadDevuelta;
+    if ($cantidadRestante <= 0) return;
+
+    $centro = Centro::join('tienda', 'centro.id', '=', 'tienda.fkCentro')
+        ->where('tienda.idTienda', session('user_fkTienda'))
+        ->select('centro.*', 'tienda.nombre as nombre_tienda')
+        ->first();
+
+    $codigoCentro  = session('centro') ?? ($centro->codigo ?? null);
+    $codigoAlmacen = session('centro') ?? ($centro->codigo ?? centroController::obtenerAlmacenPrincipal($fkTienda));
+    $docMaterial   = $venta->numero_comprobante ?: "DEV-{$ventaId}";
+
+    // CASO A: NO PERECEDERO
+    if ($producto->perecedero == 0 || $producto->perecedero == '0') {
+        MovimientoMateriales::create([
+            'fkTienda'              => $fkTienda,
+            'fkMateriales'          => $productoId,
+            'fkLotes'               => null,
+            'clase_movimiento'      => '653',
+            'tipo_movimiento'       => 'DEVOLUCION',
+            'cantidad'              => $cantidadRestante,
+            'documento_material'    => $docMaterial,
+            'referencia'            => "||Dev Vent#||{$ventaId}||(No perecedero)||",
+            'fecha_contabilizacion' => now(),
+            'centro'                => $codigoCentro,
+            'almacen'               => $codigoAlmacen,
+            'origen_uso'            => 'devolucion_cliente',
+            'unidad_medida_base'    => 'PZA',
+            'posicion_documento'    => 1,
+            'created_at'            => now(),
+            'updated_at'            => now()
+        ]);
+        return;
+    }
+
+    // CASO B: PERECEDERO (LIFO sobre lote_ventas)
     $registros = DB::table('lote_ventas')
         ->where('venta_id', $ventaId)
         ->where('producto_id', $productoId)
@@ -1141,47 +1436,46 @@ private function devolverLotesTrazabilidad($ventaId, $productoId, $cantidadDevue
         ->orderBy('id', 'desc')
         ->get();
 
+    $posicion = 1;
     foreach ($registros as $reg) {
-        if ($cantidadDevuelta <= 0) break;
-        $regresar = min($reg->cantidad, $cantidadDevuelta);
+        if ($cantidadRestante <= 0) break;
+        $regresar = min($reg->cantidad, $cantidadRestante);
 
-                $centro = Centro::join('tienda', 'centro.id', '=', 'tienda.fkCentro')
-    ->where('tienda.idTienda', session('user_fkTienda')) // Filtro importante
-    ->select('centro.*', 'tienda.nombre as nombre_tienda')
-    ->first();
+        DB::table('lotesalarma')->where('id', $reg->lote_id)->increment('cantidad', $regresar);
 
-        // 1. REGISTRAR EL MOVIMIENTO (Esto disparará el Observer para subir el stock)
         MovimientoMateriales::create([
-            'fkTienda' => $fkTienda,
-            'fkMateriales' => $productoId,
-            'fkLotes' => $reg->lote_id,
-            'clase_movimiento' => '653', // Clase de Devolución
-            'tipo_movimiento' => 'DEVOLUCION',
-            'cantidad' => $regresar,
-            'referencia' => "||Dev Vent#||$ventaId||",
+            'fkTienda'              => $fkTienda,
+            'fkMateriales'          => $productoId,
+            'fkLotes'               => $reg->lote_id,
+            'clase_movimiento'      => '653',
+            'tipo_movimiento'       => 'DEVOLUCION',
+            'cantidad'              => $regresar,
+            'documento_material'    => $docMaterial,
+            'referencia'            => "||Dev Vent#||{$ventaId}||",
             'fecha_contabilizacion' => now(),
-            'centro' => session('centro') ?? $centro->codigo,
-            'almacen' => session('centro'),
-            'origen_uso' => 'otros',
-            'unidad_medida_base' => 'PZA',
-            'posicion_documento' => 1,
-            'created_at' => now(),
+            'centro'                => $codigoCentro,
+            'almacen'               => $codigoAlmacen,
+            'origen_uso'            => 'devolucion_cliente',
+            'unidad_medida_base'    => 'PZA',
+            'posicion_documento'    => $posicion,
+            'created_at'            => now(),
+            'updated_at'            => now()
+        ]);
+
+        DB::table('lote_ventas')->where('id', $reg->id)->update([
+            'status'     => ($regresar == $reg->cantidad) ? 'D' : 'P',
+            'cantidad'   => $reg->cantidad - $regresar,
             'updated_at' => now()
         ]);
 
-        // 2. Actualizar estatus de trazabilidad original
-        DB::table('lote_ventas')->where('id', $reg->id)->update([
-            'status' => ($regresar == $reg->cantidad) ? 'DEVUELTO' : 'PARCIAL',
-            'cantidad' => $reg->cantidad - $regresar // Lo que queda en manos del cliente
-        ]);
-
-        $cantidadDevuelta -= $regresar;
+        $cantidadRestante -= $regresar;
+        $posicion++;
     }
 }
 
-           public function storeCC(UpdateVentaRequest $request)
+
+public function storeCC(UpdateVentaRequest $request)
 {
-    // 1. PREVENCIÓN DE DOBLE CLIC (Bloqueo por 10 segundos)
     $lockKey = 'update_venta_' . auth()->id();
     if (!Cache::add($lockKey, true, 10)) {
         return redirect()->back()->with('error', 'La venta ya se está procesando. Por favor, espera.');
@@ -1192,124 +1486,189 @@ private function devolverLotesTrazabilidad($ventaId, $productoId, $cantidadDevue
 
         DB::beginTransaction();
 
-        $fkTienda = session('user_fkTienda');
-        $idventa = $request->idventa;
-        $user_id = auth()->id();
+        $fkTienda  = session('user_fkTienda');
+        $idventa   = $request->idventa;
+        $user_id   = auth()->id();
         $tipofolio = $request->input('TipoFolio');
 
-        // Obtener Almacén Principal (Centro)
-        $centroCodigo = centroController::obtenerAlmacenPrincipal($fkTienda);
+        // Definir canal base: Venta Directa (idventa == 0) vs Cierre de Preventa en Caja (idventa > 0)
+        $esVentaDirecta = ($idventa == null || $idventa == 0);
+        $canalBase = $esVentaDirecta ? 'cierre_venta_directa' : 'cierre_venta_caja';
 
-        // 2. RECUPERAR O CREAR VENTA
-        if ($idventa == null or $idventa==0) {
-            // Generar número de comprobante (Lógica de tu PDF página 2)
+        // 1. RECUPERAR O CREAR VENTA
+        if ($esVentaDirecta) {
             $comprobante_id = $request->comprobante_id;
             $comprobantenomenclatura = Comprobante::findOrFail($comprobante_id);
             $ultimoNumero = Venta::where('fkTienda', $fkTienda)->lockForUpdate()->count();
             $numero_comprobante = ($ultimoNumero + 1) . $tipofolio . $comprobantenomenclatura->ClaveVista . $comprobantenomenclatura->id;
 
             $venta = Venta::create([
-                'fecha_hora' => $request->fecha_hora,
-                'impuesto' => $request->impuesto,
+                'fecha_hora'         => $request->fecha_hora,
+                'impuesto'           => $request->impuesto,
                 'numero_comprobante' => $numero_comprobante,
-                'total' => $request->total,
-                'estado' => 1,
-                'comprobante_id' => $comprobante_id,
-                'cliente_id' => $request->cliente_id,
-                'user_id' => $user_id,
-                'fkTienda' => $fkTienda,
-                'TipoFolio' => $tipofolio,
-                'fkfactura'=> '',
-                'fkFolio' => 0,
-                'fkUserCC' => $user_id,
-                'created_at' => now(),
-                'fkUserCreate' => $user_id,
+                'total'              => $request->total,
+                'estado'             => 1,
+                'comprobante_id'     => $comprobante_id,
+                'cliente_id'         => $request->cliente_id,
+                'user_id'            => $user_id,
+                'fkTienda'           => $fkTienda,
+                'TipoFolio'          => $tipofolio,
+                'fkfactura'          => '',
+                'fkFolio'            => 0,
+                'fkUserCC'           => $user_id,
+                'created_at'         => now(),
+                'fkUserCreate'       => $user_id,
             ]);
         } else {
             $venta = Venta::findOrFail($idventa);
+            $venta->update([
+                'impuesto'       => $request->impuesto,
+                'total'          => $request->total,
+                'comprobante_id' => $request->comprobante_id,
+                'cliente_id'     => $request->cliente_id,
+                'TipoFolio'      => $tipofolio,
+                'fkUserCC'       => $user_id,
+            ]);
         }
 
-        // 3. GENERAR FOLIO CONTABLE (Página 3-4 PDF)
+        // 2. GENERAR FOLIO Y DETALLE CONTABLE
         $folio = Folio::create([
-            'descripcion' => "Venta n.{$venta->id}, comprobante: {$venta->numero_comprobante}",
-            'cabecera' => 'Venta cerrada por caja.',
-            'EstatusContable' => 'C',
-            'TipoFolio' => $tipofolio,
+            'descripcion'          => "Venta n.{$venta->id}, comprobante: {$venta->numero_comprobante}",
+            'cabecera'             => 'Venta cerrada por caja.',
+            'EstatusContable'      => 'C',
+            'TipoFolio'            => $tipofolio,
             'FechaContabilizacion' => now(),
-            'fkComprobante' => $venta->comprobante_id,
-            'fkUsuario' => $user_id,
-            'fkTienda' => $fkTienda,
-            'idOrigen' => $venta->id,
-            'TipoMovimiento' => 'V'
+            'fkComprobante'        => $venta->comprobante_id,
+            'fkUsuario'            => $user_id,
+            'fkTienda'             => $fkTienda,
+            'idOrigen'             => $venta->id,
+            'TipoMovimiento'       => 'V'
         ]);
 
-        // 4. ACTUALIZAR PRODUCTOS Y STOCK (Lógica de comparación Página 7)
-        $arrayProducto_id = $request->get('arrayidproducto');
-        $arrayCantidad = $request->get('arraycantidad');
-        $arrayPrecioVenta = $request->get('arrayprecioventa');
-        $arrayDescuento = $request->get('arraydescuento');
+        $arrayidcuenta       = $request->get('arrayidcuenta', []);
+        $arraymonto          = $request->get('arraymonto', []);
+        $arraytipomovimiento = $request->get('arraytipomovimiento', []);
 
-        $productosOriginales = DB::table('producto_venta')->where('venta_id', $venta->id)->get()->keyBy('producto_id');
-        $productosProcesados = [];
-
-        // --- INSERTAR ESTO DESPUÉS DE CREAR $folio ---
-
-$arrayidcuenta = $request->get('arrayidcuenta');
-$arraymonto = $request->get('arraymonto');
-$arraytipomovimiento = $request->get('arraytipomovimiento');
-
-if (!empty($arrayidcuenta)) {
-    foreach ($arrayidcuenta as $cont => $cuentaId) {
-        DetalleFolio::create([
-            'Monto'             => $arraymonto[$cont],
-            'Naturaleza'        => $arraytipomovimiento[$cont],
-            'fkCuenetaContable' => $cuentaId,
-            'fkUsuario'         => $user_id,
-            'fkTienda'          => $fkTienda,
-            'fkFolio'           => $folio->idFolio, // Asegúrate que el campo sea idFolio o id
-            'created_at'        => now(),
-            'updated_at'        => now()
-        ]);
-    }
-}
-
-
-        foreach ($arrayProducto_id as $cont => $productoId) {
-            $cantidadNueva = intval($arrayCantidad[$cont]);
-            $productosProcesados[] = $productoId;
-
-            if (isset($productosOriginales[$productoId])) {
-                $cantidadOriginal = intval($productosOriginales[$productoId]->cantidad);
-                
-                // DIFERENCIA DE STOCK
-                if ($cantidadNueva < $cantidadOriginal) {
-                    $diff = $cantidadOriginal - $cantidadNueva;
-                    $this->devolverLotesTrazabilidad($venta->id, $productoId, $diff, $fkTienda);
-                    // El Trigger o decrement manual aquí según tu preferencia
-                } elseif ($cantidadNueva > $cantidadOriginal) {
-                    $diff = $cantidadNueva - $cantidadOriginal;
-                    $this->descontarLotesConTrazabilidad($venta->id, $productoId, $diff, $fkTienda);
-                }
-
-                // Actualizar Pivote
-                DB::table('producto_venta')->where('venta_id', $venta->id)->where('producto_id', $productoId)->update([
-                    'cantidad' => $cantidadNueva,
-                    'precio_venta' => $arrayPrecioVenta[$cont],
-                    'descuento' => $arrayDescuento[$cont]
+        if (!empty($arrayidcuenta)) {
+            foreach ($arrayidcuenta as $cont => $cuentaId) {
+                DetalleFolio::create([
+                    'Monto'             => $arraymonto[$cont],
+                    'Naturaleza'        => $arraytipomovimiento[$cont],
+                    'fkCuenetaContable' => $cuentaId,
+                    'fkUsuario'         => $user_id,
+                    'fkTienda'          => $fkTienda,
+                    'fkFolio'           => $folio->idFolio,
+                    'created_at'        => now(),
+                    'updated_at'        => now()
                 ]);
-            } else {
-                // Producto Nuevo: Attach y Descontar
-                $venta->productos()->attach([$productoId => [
-                    'cantidad' => $cantidadNueva,
-                    'precio_venta' => $arrayPrecioVenta[$cont],
-                    'fkTienda' => $fkTienda,
-                    'descuento' => $arrayDescuento[$cont]
-                ]]);
-                $this->descontarLotesConTrazabilidad($venta->id, $productoId, $cantidadNueva, $fkTienda);
             }
         }
 
-        // 5. FINALIZAR VENTA
+        // 3. PREPARAR ARREGLOS, REGLAS Y MAPA DE ORIGEN_USO POR PRODUCTO
+        $arrayProducto_id     = $request->get('arrayidproducto', []);
+        $arrayProducto_origen = $request->get('arrayproducto_origen', []);
+        $arrayCantidad        = $request->get('arraycantidad', []);
+        $arrayPrecioVenta     = $request->get('arrayprecioventa', []);
+        $arrayDescuento       = $request->get('arraydescuento', []);
+        $arrayRegla           = $request->get('arrayregla', []);
+
+        $reglasIds = collect($arrayRegla)->filter()->flatMap(fn($r) => explode(',', $r))->unique()->values();
+        $reglasMap = DB::table('reglas_precios')->whereIn('id', $reglasIds)->get()->keyBy('id');
+
+        $cantidadesOriginalesMap = DB::table('producto_venta')
+            ->where('venta_id', $venta->id)
+            ->select('producto_id', DB::raw('SUM(cantidad) as total_cant'))
+            ->groupBy('producto_id')
+            ->pluck('total_cant', 'producto_id')
+            ->toArray();
+
+        $cantidadesNuevasMap  = [];
+        $origenPorProductoMap = [];
+        $lineasLimpias        = [];
+
+        foreach ($arrayProducto_id as $cont => $productoId) {
+            $cantidadNueva = intval($arrayCantidad[$cont] ?? 0);
+            if ($cantidadNueva <= 0) continue;
+
+            $precioVenta      = floatval($arrayPrecioVenta[$cont] ?? 0);
+            $descuento        = floatval($arrayDescuento[$cont] ?? 0);
+            $reglaRaw         = $arrayRegla[$cont] ?? null;
+            $subtotalRenglon  = ($cantidadNueva * $precioVenta) - $descuento;
+            $productoOrigenId = !empty($arrayProducto_origen[$cont]) ? $arrayProducto_origen[$cont] : null;
+
+            if ($productoOrigenId === null && !empty($reglaRaw)) {
+                foreach (explode(',', $reglaRaw) as $rId) {
+                    $regla = $reglasMap->get($rId);
+                    if (!$regla || $regla->tipo_regla !== 'bonificacion') continue;
+
+                    if (empty($regla->producto_bonificacion_id) && $regla->tipo_beneficio !== 'eleccion_libre') {
+                        $productoOrigenId = $productoId;
+                    } elseif ($subtotalRenglon <= 0) {
+                        $productoOrigenId = $regla->producto_id ?? collect($arrayProducto_id)
+                            ->first(function ($idCand, $idxCand) use ($arrayRegla, $rId, $arrayCantidad, $arrayPrecioVenta, $arrayDescuento) {
+                                $subCand = (intval($arrayCantidad[$idxCand]) * floatval($arrayPrecioVenta[$idxCand])) - floatval($arrayDescuento[$idxCand] ?? 0);
+                                return $subCand > 0 && in_array($rId, explode(',', $arrayRegla[$idxCand] ?? ''));
+                            });
+                    }
+                }
+            }
+
+            $cantidadesNuevasMap[$productoId] = ($cantidadesNuevasMap[$productoId] ?? 0) + $cantidadNueva;
+
+            $origenMov = $this->resolverOrigenMovimiento($canalBase, $reglaRaw, $productoOrigenId, $subtotalRenglon, $reglasMap);
+            if (!isset($origenPorProductoMap[$productoId]) || $origenMov === 'bonificacion_venta') {
+                $origenPorProductoMap[$productoId] = $origenMov;
+            }
+
+            $lineasLimpias[] = [
+                'venta_id'           => $venta->id,
+                'producto_id'        => $productoId,
+                'producto_origen_id' => $productoOrigenId,
+                'cantidad'           => $cantidadNueva,
+                'precio_venta'       => $precioVenta,
+                'descuento'          => $descuento,
+                'fkTienda'           => $fkTienda,
+                'fkRegla'            => !empty($reglaRaw) ? $reglaRaw : null,
+                'created_at'         => now(),
+                'updated_at'         => now(),
+            ];
+        }
+
+        // 4. CONCILIACIÓN NETA DE INVENTARIO (Devoluciones 653 vs Nuevos/Incrementos 601)
+        $todosLosProductosIds = array_unique(array_merge(array_keys($cantidadesOriginalesMap), array_keys($cantidadesNuevasMap)));
+
+        foreach ($todosLosProductosIds as $prodId) {
+            $cantOrig = intval($cantidadesOriginalesMap[$prodId] ?? 0);
+            $cantNuev = intval($cantidadesNuevasMap[$prodId] ?? 0);
+
+            if ($cantNuev < $cantOrig) {
+                $cantidadDevuelta = $cantOrig - $cantNuev;
+
+                // 1. Devolver stock/lotes y asentar movimiento 653 en movimiento_materiales
+                $this->devolverLotesTrazabilidad($venta->id, $prodId, $cantidadDevuelta, $fkTienda);
+
+                // 2. Registrar historial de devolución en devoluciones_venta
+                DB::table('devoluciones_venta')->insert([
+                    'venta_id'          => $venta->id,
+                    'producto_id'       => $prodId,
+                    'cantidad_devuelta' => $cantidadDevuelta,
+                    'created_at'        => now(),
+                    'updated_at'        => now(),
+                ]);
+            } elseif ($cantNuev > $cantOrig) {
+                $origenFinal = $origenPorProductoMap[$prodId] ?? 'cierre_venta_caja'; // o $canalBase en storeCC
+                $this->descontarLotesConTrazabilidad($venta->id, $prodId, $cantNuev - $cantOrig, $fkTienda, $origenFinal);
+            }
+        }
+
+
+        // 5. RECONSTRUIR DETALLE LIMPIO EN PRODUCTO_VENTA
+        DB::table('producto_venta')->where('venta_id', $venta->id)->delete();
+        if (!empty($lineasLimpias)) {
+            DB::table('producto_venta')->insert($lineasLimpias);
+        }
+
+        // 6. FINALIZAR VENTA
         $venta->update(['estado' => 2, 'fkFolio' => $folio->idFolio]);
 
         DB::commit();
@@ -1322,6 +1681,7 @@ if (!empty($arrayidcuenta)) {
         return response()->json(['error' => $e->getMessage()], 500);
     }
 }
+
 
 
 public function buscar(Request $request)

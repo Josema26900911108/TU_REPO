@@ -8,6 +8,7 @@ use App\Models\Documento;
 use App\Models\Persona;
 use App\Models\Proveedore;
 use Exception;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -32,6 +33,87 @@ class proveedorController extends Controller
         $proveedores = Proveedore::with('persona.documento')->get();
         return view('proveedore.index',compact('proveedores'));
     }
+
+    public function obtener(Request $request)
+{
+    $search = trim($request->input('search', ''));
+    $fkTienda = session('user_fkTienda');
+
+    $query = Proveedore::with('persona')
+        ->where('fkTienda', $fkTienda)
+        ->whereHas('persona', function ($q) use ($search) {
+            $q->where('estado', 1);
+            if ($search !== '') {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('razon_social', 'LIKE', "%{$search}%")
+                        ->orWhere('numero_documento', 'LIKE', "%{$search}%");
+                });
+            }
+        });
+
+    return response()->json($query->limit(25)->get());
+}
+
+public function storeRapido(Request $request)
+{
+    $request->validate([
+        'documento_id'     => 'required|integer',
+        'numero_documento' => 'required|string|max:20',
+        'razon_social'     => 'required|string|max:80',
+        'direccion'        => 'nullable|string|max:80',
+        'telefono'         => 'nullable|string|max:20',
+    ]);
+
+    return DB::transaction(function () use ($request) {
+        $fkTienda = session('user_fkTienda');
+        $numDoc = trim($request->numero_documento);
+
+        // 1. Buscar si la persona ya existe por NIT/CUI
+        $persona = Persona::where('numero_documento', $numDoc)->first();
+
+        if ($persona) {
+            $persona->estado = 1;
+            if (empty($persona->telefono) && !empty($request->telefono)) {
+                $persona->telefono = $request->telefono;
+            }
+            if (empty($persona->direccion) && !empty($request->direccion)) {
+                $persona->direccion = $request->direccion;
+            }
+            $persona->save();
+        } else {
+            $persona = new Persona();
+            $persona->razon_social     = $request->razon_social;
+            $persona->direccion        = $request->direccion ?: 'Ciudad';
+            $persona->tipo_persona     = 'juridica';
+            $persona->estado           = 1;
+            $persona->documento_id     = $request->documento_id;
+            $persona->numero_documento = $numDoc;
+            $persona->telefono         = $request->telefono;
+            $persona->save();
+        }
+
+        // 2. Crear únicamente el registro de Proveedor en la tienda actual si aún no existía
+        $proveedor = Proveedore::where('persona_id', $persona->id)
+            ->where('fkTienda', $fkTienda)
+            ->first();
+
+        if (!$proveedor) {
+            $proveedor = new Proveedore();
+            $proveedor->persona_id = $persona->id;
+            $proveedor->fkTienda   = $fkTienda;
+            $proveedor->save();
+        }
+
+        return response()->json([
+            'success' => true,
+            'proveedor' => [
+                'id'               => $proveedor->id,
+                'numero_documento' => $persona->numero_documento,
+                'razon_social'     => $persona->razon_social,
+            ]
+        ]);
+    });
+}
 
     /**
      * Show the form for creating a new resource.

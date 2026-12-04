@@ -180,6 +180,7 @@ Route::get('/arqueocaja/cobrarventas/{ventas}', [ArqueoCajaController::class, 'c
 Route::get('/arqueoc/cobventasdirecta/', [ArqueoCajaController::class, 'cobrarventasdir'])->name('arqueocaja.cobventasdir');
 // web.php
 Route::get('/caja/balances-turno/{id}', [ArqueoCajaController::class, 'obtenerBalancesTurno'])->name('caja.balancesTurno');
+Route::post('/clientes/store-rapido', [ClienteController::class, 'storeRapido'])->name('clientes.storeRapido');
 
 
 
@@ -219,6 +220,11 @@ Route::post('/rutas-ciclos/asignar-manual', [RutaCicloController::class, 'asigna
 Route::post('/rutas-ciclos/store', [RutaCicloController::class, 'storeRuta'])->name('rutas-ciclos.storeRuta');
 Route::post('/rutas-ciclos/eliminar-cliente', [RutaCicloController::class, 'eliminarCliente'])->name('rutas-ciclos.eliminarCliente');
 Route::post('/rutas-ciclos/actualizar-centro-costos', [RutaCicloController::class, 'actualizarCentroCostos'])->name('rutas.actualizarCentroCostos');
+Route::put('/rutas-ciclos/{id}', [RutaCicloController::class, 'updateRuta'])->name('rutas-ciclos.updateRuta');
+Route::delete('/rutas-ciclos/{id}', [RutaCicloController::class, 'destroyRuta'])->name('rutas-ciclos.destroyRuta');
+Route::patch('/rutas-ciclos/{id}/toggle-estatus', [RutaCicloController::class, 'toggleEstatusRuta'])
+    ->name('rutas-ciclos.toggleEstatus');
+
 
 Route::get('/probar-job-logistica', function () {
     // El método dispatchSync() obliga al Job a ejecutarse de forma inmediata en esta misma pestaña
@@ -232,7 +238,10 @@ Route::get('/mi-despacho', [PilotoDespachoController::class, 'miHojaDeRuta'])->n
 Route::post('/mi-despacho/actualizar/{id}', [PilotoDespachoController::class, 'actualizarEstatusEntrega'])->name('piloto.actualizar');
 Route::get('/clientes/{id}/historial', [PilotoDespachoController::class, 'historialCompras'])->name('piloto.historial');
 Route::get('/clientes/{id}/top-productos', [PilotoDespachoController::class, 'topProductos'])->name('piloto.top-productos');
-
+Route::get('/mi-hoja-de-ruta', [PilotoDespachoController::class, 'miHojaDeRuta'])->name('piloto.hoja_ruta');
+Route::get('/clientes/{clienteId}/historial', [PilotoDespachoController::class, 'historialCompras']);
+Route::get('/clientes/{clienteId}/top-productos', [PilotoDespachoController::class, 'topProductos']);
+Route::post('/mi-despacho/actualizar/{id}', [PilotoDespachoController::class, 'actualizarEstatusEntrega']);
 
 
 
@@ -296,6 +305,11 @@ Route::get('/devolucionventa/devolucionreporte', [ventaController::class, 'devol
 
 Route::get('/dashboardcompra/exportcompra-excel', [DashboardController::class, 'exportcompraExcel'])
     ->name('dashboardcompra.export.excel');
+Route::get('/proveedores/obtener', [proveedorController::class, 'obtener'])->name('proveedores.obtener');
+Route::post('/proveedores/store-rapido', [proveedorController::class, 'storeRapido'])->name('proveedores.storeRapido');
+Route::get('/personas/buscar-nit', [clienteController::class, 'buscarPersonaPorNit'])->name('personas.buscarNit');
+
+
 //Reporteria
         Route::get('/reporte/diario', [generarPDF::class, 'diarioindex'])
     ->name('reporte.diario');

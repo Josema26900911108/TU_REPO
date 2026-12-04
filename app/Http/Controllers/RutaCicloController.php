@@ -11,6 +11,25 @@ use Carbon\Carbon;
 class RutaCicloController extends Controller
 {
 
+public function toggleEstatusRuta($id)
+{
+    $fkTiendaUsuario = session('user_fkTienda');
+    $ruta = \App\Models\Ruta::where('fkTienda', $fkTiendaUsuario)->findOrFail($id);
+
+    // Alterna entre 1 (Activa) y 0 (Inhabilitada)
+    $nuevoEstatus = $ruta->estatus ? 0 : 1;
+    $ruta->update(['estatus' => $nuevoEstatus]);
+
+    $mensaje = $nuevoEstatus 
+        ? "Ruta «{$ruta->nombre}» habilitada nuevamente." 
+        : "Ruta «{$ruta->nombre}» inhabilitada (no aparecerá en la hoja de ruta de los pilotos).";
+
+    return redirect()
+        ->route('rutas.index', ['ruta_id' => $ruta->id])
+        ->with('success', $mensaje);
+}
+
+
 public function index(Request $request)
 {
     // Capturar la tienda del usuario en sesión
@@ -84,27 +103,99 @@ if ($rutaActual->tipo_ciclo === 'fin_de_semana') {
 public function storeRuta(Request $request)
 {
     $request->validate([
-        'nombre' => 'required|string|max:255',
-        'tipo_ciclo' => 'required|string|max:50',
-        'fkCentro' => 'required|exists:centro,id', // Validamos el ID del centro seleccionado
+        'nombre'        => 'required|string|max:255',
+        'tipo_ciclo'    => 'required|string',
+        'duracion_dias' => 'required|integer|min:1|max:365',
+        'fecha_inicio'  => 'required|date',
+        'fkCentro'      => 'nullable',
     ]);
 
-    // Obtener el código o nombre del centro seleccionado
-    $centro = DB::table('centro')->find($request->fkCentro);
-    $fkTiendaUsuario = session('user_fkTienda'); // Forzar la tienda de la sesión
+    $fkTiendaUsuario = session('user_fkTienda');
 
-    $rutaId = DB::table('rutas')->insertGetId([
-        'nombre' => $request->nombre,
-        'tipo_ciclo' => $request->tipo_ciclo,
-        'fkTienda' => $fkTiendaUsuario, // Guardado automático por sesión
-        'centro_costos' => $centro ? $centro->codigo : null, // Guardamos el código correlativo contable
-        'created_at' => now(),
-        'updated_at' => now()
+    // Si el select envía el ID de la tabla 'centro', buscamos su código (ej. D087018)
+    $codigoCentro = null;
+    if ($request->filled('fkCentro')) {
+        $centro = DB::table('centro')
+            ->where('id', $request->fkCentro)
+            ->orWhere('codigo', $request->fkCentro)
+            ->first();
+        $codigoCentro = $centro ? $centro->codigo : $request->fkCentro;
+    }
+
+    // Si elige semanal o fin de semana, forzamos la duración exacta
+    $duracion = match ($request->tipo_ciclo) {
+        'semanal'       => 7,
+        'fin_de_semana' => 2,
+        default         => (int) $request->duracion_dias,
+    };
+
+    $ruta = \App\Models\Ruta::create([
+        'fkTienda'      => $fkTiendaUsuario,
+        'nombre'        => $request->nombre,
+        'tipo_ciclo'    => $request->tipo_ciclo,
+        'duracion_dias' => $duracion,
+        'fecha_inicio'  => $request->fecha_inicio,
+        'centro_costos' => $codigoCentro,
     ]);
 
-    return redirect()->route('rutas.index', ['ruta_id' => $rutaId])
-                     ->with('success', 'Ruta cíclica configurada para tu sucursal.');
+    return redirect()
+        ->route('rutas.index', ['ruta_id' => $ruta->id])
+        ->with('success', 'Ruta cíclica creada correctamente.');
 }
+
+public function updateRuta(Request $request, $id)
+{
+    $fkTiendaUsuario = session('user_fkTienda');
+
+    $request->validate([
+        'nombre'        => 'required|string|max:255',
+        'tipo_ciclo'    => 'required|string',
+        'duracion_dias' => 'required|integer|min:1|max:365',
+        'fecha_inicio'  => 'required|date',
+    ]);
+
+    $duracion = match ($request->tipo_ciclo) {
+        'semanal'       => 7,
+        'fin_de_semana' => 2,
+        default         => max(1, (int) $request->duracion_dias),
+    };
+
+    DB::table('rutas')
+        ->where('id', $id)
+        ->where('fkTienda', $fkTiendaUsuario)
+        ->update([
+            'nombre'        => $request->nombre,
+            'tipo_ciclo'    => $request->tipo_ciclo,
+            'duracion_dias' => $duracion,
+            'fecha_inicio'  => $request->fecha_inicio,
+            'updated_at'    => now(),
+        ]);
+
+    // Si se redujo la cantidad de días, limpia los que sobran
+    DB::table('ruta_dia_cliente')
+        ->where('ruta_id', $id)
+        ->where('dia_semana', '>', $duracion)
+        ->delete();
+
+    return redirect()
+        ->route('rutas.index', ['ruta_id' => $id])
+        ->with('success', 'Ruta actualizada correctamente.');
+}
+
+public function destroyRuta($id)
+{
+    $fkTiendaUsuario = session('user_fkTienda');
+    $ruta = \App\Models\Ruta::where('fkTienda', $fkTiendaUsuario)->findOrFail($id);
+
+    // Eliminar asignaciones de clientes de esa ruta antes de borrarla
+    $ruta->clientes()->detach();
+    $ruta->delete();
+
+    return redirect()
+        ->route('rutas.index')
+        ->with('success', 'Ruta eliminada correctamente.');
+}
+
 
 public function actualizarCentroCostos(Request $request)
 {
@@ -291,32 +382,69 @@ public function moverCliente(Request $request)
 public function moverDiaCompleto(Request $request)
 {
     $request->validate([
-        'ruta_origen_id' => 'required|exists:rutas,id',
-        'dia_origen' => 'required|integer|between:1,30',
+        'ruta_origen_id'  => 'required|exists:rutas,id',
+        'dia_origen'      => 'required|integer|min:1|max:365',
         'ruta_destino_id' => 'required|exists:rutas,id',
-        'dia_destino' => 'required|integer|between:1,30',
+        'dia_destino'     => 'required|integer|min:1|max:365',
     ]);
 
-    // Obtenemos los datos de la ruta destino para actualizar las dependencias en bloque
-    $rutaDestino = DB::table('rutas')->find($request->ruta_destino_id);
-    $fkTiendaDestino = $rutaDestino ? $rutaDestino->fkTienda : null;
-    $centroCostosDestino = $rutaDestino ? $rutaDestino->centro_costos : null;
+    // Si el origen y destino son idénticos, no hacemos nada
+    if ($request->ruta_origen_id == $request->ruta_destino_id && $request->dia_origen == $request->dia_destino) {
+        return redirect()->back()->with('success', 'El día origen y destino son el mismo.');
+    }
 
-    // Mueve todos los clientes y actualiza su Tienda y Centro de Costos en una sola consulta
-    DB::table('ruta_dia_cliente')
-        ->where('ruta_id', $request->ruta_origen_id)
-        ->where('dia_semana', $request->dia_origen)
-        ->update([
-            'ruta_id' => $request->ruta_destino_id,
-            'dia_semana' => $request->dia_destino,
-            'fkTienda' => $fkTiendaDestino,
-            'centro_costos' => $centroCostosDestino,
-            'updated_at' => now()
-        ]);
+    DB::transaction(function () use ($request) {
+        $rutaDestino = DB::table('rutas')->find($request->ruta_destino_id);
+        $fkTiendaDestino = $rutaDestino ? $rutaDestino->fkTienda : null;
+        $centroCostosDestino = $rutaDestino ? $rutaDestino->centro_costos : null;
 
-    return response()->json(['message' => 'Día completo transferido y reconfigurado contablemente']);
+        // 1. Obtener IDs de clientes que YA existen en el día destino
+        $clientesExistentesEnDestino = DB::table('ruta_dia_cliente')
+            ->where('ruta_id', $request->ruta_destino_id)
+            ->where('dia_semana', $request->dia_destino)
+            ->pluck('cliente_id')
+            ->toArray();
+
+        // 2. Eliminar del día origen los clientes que ya estaban en el destino (evita el error 1062)
+        if (!empty($clientesExistentesEnDestino)) {
+            DB::table('ruta_dia_cliente')
+                ->where('ruta_id', $request->ruta_origen_id)
+                ->where('dia_semana', $request->dia_origen)
+                ->whereIn('cliente_id', $clientesExistentesEnDestino)
+                ->delete();
+        }
+
+        // 3. Calcular el orden máximo actual en el destino para colocarlos al final
+        $ordenBase = (int) DB::table('ruta_dia_cliente')
+            ->where('ruta_id', $request->ruta_destino_id)
+            ->where('dia_semana', $request->dia_destino)
+            ->max('orden');
+
+        // 4. Mover los clientes restantes actualizando su orden y dependencias
+        $restantes = DB::table('ruta_dia_cliente')
+            ->where('ruta_id', $request->ruta_origen_id)
+            ->where('dia_semana', $request->dia_origen)
+            ->orderBy('orden')
+            ->get();
+
+        foreach ($restantes as $index => $fila) {
+            DB::table('ruta_dia_cliente')
+                ->where('id', $fila->id)
+                ->update([
+                    'ruta_id'       => $request->ruta_destino_id,
+                    'dia_semana'    => $request->dia_destino,
+                    'orden'         => $ordenBase + $index + 1,
+                    'fkTienda'      => $fkTiendaDestino,
+                    'centro_costos' => $centroCostosDestino,
+                    'updated_at'    => now(),
+                ]);
+        }
+    });
+
+    return redirect()
+        ->route('rutas.index', ['ruta_id' => $request->ruta_destino_id])
+        ->with('success', 'Bloque de clientes trasladado correctamente sin duplicados.');
 }
-
 
     
 }

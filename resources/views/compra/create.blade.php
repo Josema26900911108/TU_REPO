@@ -509,6 +509,49 @@
         </div>
     </div>
 </div>
+<!-- Modal Registro Rápido de Proveedor -->
+<div class="modal fade" id="modalNuevoProveedor" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title">Registrar Nuevo Proveedor</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="row g-3">
+                    <div class="col-md-5">
+                        <label for="prov_documento_id" class="form-label">Tipo Documento:</label>
+                        <select id="prov_documento_id" class="form-select">
+                            <option value="1" selected>NIT</option>
+                            <option value="2">DPI / CUI</option>
+                            <option value="3">Pasaporte</option>
+                        </select>
+                    </div>
+                    <div class="col-md-7">
+                        <label for="prov_numero_documento" class="form-label">Número NIT / CUI: *</label>
+                        <input type="text" id="prov_numero_documento" class="form-control" maxlength="20" required>
+                    </div>
+                    <div class="col-12">
+                        <label for="prov_razon_social" class="form-label">Nombre / Razón Social: *</label>
+                        <input type="text" id="prov_razon_social" class="form-control" maxlength="80" placeholder="Ej. Distribuidora Central" required>
+                    </div>
+                    <div class="col-md-7">
+                        <label for="prov_direccion" class="form-label">Dirección:</label>
+                        <input type="text" id="prov_direccion" class="form-control" maxlength="80" value="Ciudad">
+                    </div>
+                    <div class="col-md-5">
+                        <label for="prov_telefono" class="form-label">Teléfono:</label>
+                        <input type="text" id="prov_telefono" class="form-control" maxlength="20">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                <button type="button" id="btnGuardarNuevoProveedor" class="btn btn-primary">Guardar y Seleccionar</button>
+            </div>
+        </div>
+    </div>
+</div>
 
 @endsection
 
@@ -564,6 +607,83 @@
     // Variables para detectar si es lector de barras
     let lastInputTime = 0;
 
+            // Autocompletar datos si la persona ya existe en la BD al salir del campo NIT en Compras
+        $(document).on('blur', '#prov_numero_documento', function() {
+            let nit = $(this).val().trim();
+            if (nit === '' || nit.toUpperCase() === 'CF') return;
+
+            $.ajax({
+                url: "{{ route('personas.buscarNit') }}",
+                method: 'GET',
+                data: { numero_documento: nit },
+                success: function(res) {
+                    if (res.found && res.persona) {
+                        $('#prov_documento_id').val(res.persona.documento_id || 1);
+                        $('#prov_razon_social').val(res.persona.razon_social || '');
+                        $('#prov_direccion').val(res.persona.direccion || 'Ciudad');
+                        $('#prov_telefono').val(res.persona.telefono || '');
+
+                        Swal.fire({
+                            toast: true,
+                            position: 'top-end',
+                            showConfirmButton: false,
+                            timer: 2500,
+                            icon: 'info',
+                            title: 'Persona encontrada. Presione Guardar para vincular como proveedor.'
+                        });
+                    }
+                }
+            });
+        });
+
+        let timerNitProveedor = null;
+
+        function consultarPersonaParaProveedor(nitRaw) {
+            let nit = (nitRaw || '').trim();
+            if (nit === '' || nit.toUpperCase() === 'CF' || nit.length < 3) return;
+
+            $.ajax({
+                url: "{{ route('personas.buscarNit') }}",
+                method: 'GET',
+                data: { numero_documento: nit },
+                success: function(res) {
+                    if (res.found && res.persona) {
+                        $('#prov_documento_id').val(res.persona.documento_id || 1);
+                        $('#prov_razon_social').val(res.persona.razon_social || '');
+                        $('#prov_direccion').val(res.persona.direccion || 'Ciudad');
+                        $('#prov_telefono').val(res.persona.telefono || '');
+
+                        Swal.fire({
+                            toast: true,
+                            position: 'top-end',
+                            showConfirmButton: false,
+                            timer: 2500,
+                            icon: 'info',
+                            title: 'Persona encontrada en el sistema.'
+                        });
+                    }
+                }
+            });
+        }
+
+        // 1. Al escribir o salir del campo NIT dentro del modal de Proveedor
+        $(document).on('input blur', '#prov_numero_documento', function() {
+            let val = $(this).val();
+            clearTimeout(timerNitProveedor);
+            timerNitProveedor = setTimeout(function() {
+                consultarPersonaParaProveedor(val);
+            }, 300);
+        });
+
+        // 2. Al abrirse el modal de Proveedor (por si venía precargado el NIT desde el combo con Enter)
+        $(document).on('shown.bs.modal', '#modalNuevoProveedor', function() {
+            let nitPrecargado = $('#prov_numero_documento').val();
+            if (nitPrecargado && nitPrecargado.trim() !== '') {
+                consultarPersonaParaProveedor(nitPrecargado);
+            }
+        });
+
+        
 document.getElementById("SKU").addEventListener("keydown", function (e) {
 
     // Registrar tiempo entre teclas
@@ -2947,6 +3067,164 @@ $('#btn-generar-codigo').on('click', function(e) {
         }
     });
 });
+
+        let peticionProveedorActiva = null;
+
+        function esBuscadorProveedor(inputEl) {
+            if (!inputEl || !inputEl.closest('.bs-searchbox')) return false;
+            let wrapper = inputEl.closest('.bootstrap-select');
+            if (wrapper && wrapper.querySelector('select#proveedore_id')) return true;
+
+            let ariaControls = inputEl.getAttribute('aria-controls');
+            if (ariaControls) {
+                let btnProv = document.querySelector('button[data-id="proveedore_id"]');
+                if (btnProv && btnProv.getAttribute('aria-owns') === ariaControls) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        function reconstruirComboProveedor(listaProveedores, valorSeleccionado = null) {
+            let $select = $('#proveedore_id');
+            let mapaProveedores = new Map();
+
+            $select.find('option').each(function() {
+                let v = $(this).val();
+                if (v && v !== '') {
+                    mapaProveedores.set(String(v), $(this).text().trim());
+                }
+            });
+
+            if (listaProveedores && listaProveedores.length > 0) {
+                listaProveedores.forEach(function(prov) {
+                    let idStr = String(prov.id);
+                    let doc = (prov.persona && prov.persona.numero_documento) ? prov.persona.numero_documento : '';
+                    let nombre = (prov.persona && prov.persona.razon_social) ? prov.persona.razon_social : 'Sin Razón Social';
+                    let texto = doc ? (doc + ' - ' + nombre) : nombre;
+                    mapaProveedores.set(idStr, texto);
+                });
+            }
+
+            $select.selectpicker('destroy');
+            $select.empty();
+
+            mapaProveedores.forEach(function(texto, idStr) {
+                $select.append('<option value="' + idStr + '">' + texto + '</option>');
+            });
+
+            $select.selectpicker();
+
+            if (valorSeleccionado !== null) {
+                $select.selectpicker('val', String(valorSeleccionado));
+            }
+        }
+
+        // Captura de ENTER en #proveedore_id (useCapture = true)
+        document.addEventListener('keydown', function(event) {
+            if (event.key !== 'Enter' && event.keyCode !== 13) return;
+            if (!esBuscadorProveedor(event.target)) return;
+
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+
+            let searchTerm = event.target.value.trim();
+            if (searchTerm === '') return;
+
+            if (peticionProveedorActiva) peticionProveedorActiva.abort();
+
+            peticionProveedorActiva = $.ajax({
+                url: "{{ route('proveedores.obtener') }}",
+                method: 'GET',
+                data: { search: searchTerm },
+                success: function(response) {
+                    if (response && response.length === 1) {
+                        let p = response[0];
+                        reconstruirComboProveedor([p], p.id);
+                    } else if (response && response.length > 1) {
+                        reconstruirComboProveedor(response);
+                        $('#proveedore_id').selectpicker('toggle');
+                    } else {
+                        let btnProv = document.querySelector('button[data-id="proveedore_id"]');
+                        if (btnProv && btnProv.classList.contains('show')) {
+                            btnProv.click();
+                        }
+
+                        let pareceNit = /^[0-9kK\-]+$/.test(searchTerm);
+                        $('#prov_numero_documento').val(pareceNit ? searchTerm : '');
+                        $('#prov_razon_social').val(pareceNit ? '' : searchTerm);
+                        $('#prov_direccion').val('Ciudad');
+                        $('#prov_telefono').val('');
+
+                        let modalEl = document.getElementById('modalNuevoProveedor');
+                        if (modalEl) {
+                            let modalProv = bootstrap.Modal.getOrCreateInstance(modalEl);
+                            modalProv.show();
+                            setTimeout(() => {
+                                if (pareceNit) {
+                                    $('#prov_razon_social').trigger('focus');
+                                } else {
+                                    $('#prov_numero_documento').trigger('focus');
+                                }
+                            }, 350);
+                        }
+                    }
+                }
+            });
+        }, true);
+
+        // Guardar nuevo proveedor desde el modal y dejarlo seleccionado
+        $(document).on('click', '#btnGuardarNuevoProveedor', function() {
+            let numDoc = $('#prov_numero_documento').val().trim();
+            let razonSocial = $('#prov_razon_social').val().trim();
+
+            if (!numDoc || !razonSocial) {
+                Swal.fire('Campos requeridos', 'Ingrese el NIT/CUI y el Nombre o Razón Social.', 'warning');
+                return;
+            }
+
+            let $btn = $(this);
+            $btn.prop('disabled', true).text('Guardando...');
+
+            $.ajax({
+                url: "{{ route('proveedores.storeRapido') }}",
+                method: 'POST',
+                data: {
+                    _token: "{{ csrf_token() }}",
+                    documento_id: $('#prov_documento_id').val(),
+                    numero_documento: numDoc,
+                    razon_social: razonSocial,
+                    direccion: $('#prov_direccion').val().trim() || 'Ciudad',
+                    telefono: $('#prov_telefono').val().trim()
+                },
+                success: function(res) {
+                    $btn.prop('disabled', false).text('Guardar y Seleccionar');
+
+                    if (res.success && res.proveedor) {
+                        reconstruirComboProveedor([{
+                            id: res.proveedor.id,
+                            persona: {
+                                numero_documento: res.proveedor.numero_documento,
+                                razon_social: res.proveedor.razon_social
+                            }
+                        }], res.proveedor.id);
+
+                        let modalEl = document.getElementById('modalNuevoProveedor');
+                        let modalInst = bootstrap.Modal.getInstance(modalEl);
+                        if (modalInst) modalInst.hide();
+
+                        Swal.fire({ toast: true, position: 'top-end', showConfirmButton: false, timer: 2500, icon: 'success', title: 'Proveedor registrado' });
+                    }
+                },
+                error: function(xhr) {
+                    $btn.prop('disabled', false).text('Guardar y Seleccionar');
+                    let msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Error al registrar proveedor.';
+                    Swal.fire('Error', msg, 'error');
+                }
+            });
+        });
+
 </script>
 
 @endpush

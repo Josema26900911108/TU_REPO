@@ -106,6 +106,12 @@ public function categorias()
 
     public function reglasPrecios()
     {
+        return $this->belongsToMany(ReglaPrecio::class, 'producto_regla_precio')
+                    ->vigentes();
+    }
+    
+    public function todasLasReglasPrecios()
+    {
         return $this->belongsToMany(ReglaPrecio::class, 'producto_regla_precio');
     }
 

@@ -13,38 +13,50 @@ class ReglaPrecio extends Model
 
     protected $fillable = [
         'nombre',
-        'tipo_regla',      // escala_cantidad, bonificacion, combo_mixto, descuento_fijo
+        'tipo_regla',
         'cantidad_minima',
-        'cantidad_paso',   // útil para 3x2, 6x4, etc.
-        'tipo_beneficio',  // precio_fijo, porcentaje, unidad_gratis
-        'valor_beneficio', // El monto, el % o la cantidad de unidades gratis
+        'cantidad_paso',
+        'tipo_beneficio',
+        'valor_beneficio',
+        'producto_bonificacion_id', // <-- Agregado
         'fecha_inicio',
         'fecha_fin',
-        'prioritaria',     // boolean para desempatar reglas
+        'prioritaria',
+        'requiere_confirmacion',    // <-- Agregado
+        'fkTienda',                 // <-- Agregado
         'activo'
     ];
 
     protected $casts = [
-        'fecha_inicio' => 'datetime',
-        'fecha_fin'    => 'datetime',
-        'prioritaria'  => 'boolean',
-        'activo'       => 'boolean',
+        'fecha_inicio'          => 'datetime',
+        'fecha_fin'             => 'datetime',
+        'prioritaria'           => 'boolean',
+        'requiere_confirmacion' => 'boolean',
+        'activo'                => 'boolean',
     ];
 
-    /**
-     * Relación con los productos que tienen esta regla aplicada.
-     */
     public function productos()
     {
         return $this->belongsToMany(Producto::class, 'producto_regla_precio');
     }
 
+    public function productoBonificado()
+    {
+        return $this->belongsTo(Producto::class, 'producto_bonificacion_id');
+    }
+
     public function aplicaciones()
     {
-        // Usamos hasMany hacia la tabla pivote que creamos en la migración
         return $this->hasMany(ReglaPrecioAplicacion::class, 'regla_id');
     }
 
+    // Scope para el listado administrativo (muestra activas, incluso si su fecha es futura)
+    public function scopeActivas($query)
+    {
+        return $query->where('activo', true);
+    }
+
+    // Scope para punto de venta (activas + dentro de rango de fechas)
     public function scopeVigentes($query)
     {
         return $query->where('activo', true)

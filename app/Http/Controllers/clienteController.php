@@ -30,6 +30,31 @@ class clienteController extends Controller
 
     }
 
+    public function buscarPersonaPorNit(Request $request)
+{
+    $nit = trim($request->input('numero_documento', ''));
+    if ($nit === '') {
+        return response()->json(['found' => false]);
+    }
+
+    $persona = Persona::where('numero_documento', $nit)->first();
+
+    if ($persona) {
+        return response()->json([
+            'found'   => true,
+            'persona' => [
+                'documento_id'     => $persona->documento_id,
+                'razon_social'     => $persona->razon_social,
+                'direccion'        => $persona->direccion,
+                'telefono'         => $persona->telefono,
+            ]
+        ]);
+    }
+
+    return response()->json(['found' => false]);
+}
+
+
     public function index()
     {
 
@@ -52,6 +77,65 @@ class clienteController extends Controller
         $cliente = Cliente::find($id);
         return redirect()->route('clientes.index')->with('success', 'Cliente registrado');
     }
+
+public function storeRapido(Request $request)
+{
+    $request->validate([
+        'documento_id'     => 'required|integer',
+        'numero_documento' => 'required|string|max:20',
+        'razon_social'     => 'required|string|max:80',
+        'direccion'        => 'nullable|string|max:80',
+        'telefono'         => 'nullable|string|max:20',
+    ]);
+
+    return DB::transaction(function () use ($request) {
+        $numDoc = trim($request->numero_documento);
+
+        // 1. Buscar si la persona ya existe por NIT/CUI
+        $persona = Persona::where('numero_documento', $numDoc)->first();
+
+        if ($persona) {
+            // Reutilizar persona existente: asegurar que esté activa y completar teléfono/dirección si faltaban
+            $persona->estado = 1;
+            if (empty($persona->telefono) && !empty($request->telefono)) {
+                $persona->telefono = $request->telefono;
+            }
+            if (empty($persona->direccion) && !empty($request->direccion)) {
+                $persona->direccion = $request->direccion;
+            }
+            $persona->save();
+        } else {
+            // Crear persona nueva solo si no existía
+            $persona = new Persona();
+            $persona->razon_social     = $request->razon_social;
+            $persona->direccion        = $request->direccion ?: 'Ciudad';
+            $persona->tipo_persona     = 'natural';
+            $persona->estado           = 1;
+            $persona->documento_id     = $request->documento_id;
+            $persona->numero_documento = $numDoc;
+            $persona->telefono         = $request->telefono;
+            $persona->save();
+        }
+
+        // 2. Crear únicamente el registro de Cliente si esa persona aún no era cliente
+        $cliente = Cliente::where('persona_id', $persona->id)->first();
+        if (!$cliente) {
+            $cliente = new Cliente();
+            $cliente->persona_id = $persona->id;
+            $cliente->save();
+        }
+
+        return response()->json([
+            'success' => true,
+            'cliente' => [
+                'id'               => $cliente->id,
+                'numero_documento' => $persona->numero_documento,
+                'razon_social'     => $persona->razon_social,
+            ]
+        ]);
+    });
+}
+
     public function create()
     {
                         if(!Auth::check()){

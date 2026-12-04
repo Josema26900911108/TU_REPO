@@ -678,6 +678,28 @@ public function procesarCierreDinamico(Request $request, $idArqueoApertura)
         $selectedItemIdcomp = null;
         $comprobantenumero = '';
 
+            foreach ($productos as $producto) {
+        $producto->reglas_json = $producto->reglasPrecios->map(function($regla) {
+            return [
+                'id'                       => $regla->id,
+                'nombre'                   => $regla->nombre,
+                'tipo_regla'               => $regla->tipo_regla,
+                'cantidad_minima'          => $regla->cantidad_minima,
+                'cantidad_paso'            => $regla->cantidad_paso,
+                'tipo_beneficio'           => $regla->tipo_beneficio,
+                'valor_beneficio'          => $regla->valor_beneficio,
+                'producto_bonificacion_id' => $regla->producto_bonificacion_id,
+                'producto_bonificado'      => $regla->productoBonificado ? ['id' => $regla->productoBonificado->id, 'nombre' => $regla->productoBonificado->nombre] : null,
+                'fecha_inicio'             => $regla->fecha_inicio,
+                'fecha_fin'                => $regla->fecha_fin,
+                'prioritaria'              => $regla->prioritaria,
+                'requiere_confirmacion'    => $regla->requiere_confirmacion
+            ];
+        })->toArray();
+    }
+
+    
+
         // Si tuvieras una venta pendiente podrías cargarla aquí, pero para venta directa nueva:
         return view('arqueocaja.ventas', compact(
             'productos',

@@ -6,138 +6,205 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
 use Carbon\Carbon;
+use Exception;
 
 class PilotoDespachoController extends Controller
 {
-    /**
-     * Listar la hoja de ruta del día de hoy asignada al Piloto
-     */
-public function miHojaDeRuta(Request $request)
-{
-    // 1. Validación estricta de sesión de usuario activa
-    if (!Auth::check()) {
-        return redirect()->route('login');
-    }
+    public function miHojaDeRuta(Request $request)
+    {
+        if (!Auth::check()) {
+            return redirect()->route('login');
+        }
 
-    $userId = Auth::id();
-    $fkTiendaUsuario = session('user_fkTienda');
-    $hoy = Carbon::today()->format('Y-m-d');
+        $userId = Auth::id();
+        $fkTiendaUsuario = session('user_fkTienda');
+        $hoyCarbon = Carbon::today();
+        $hoy = $hoyCarbon->format('Y-m-d');
 
-    // 2. BUSCAR SI EL USUARIO ACTIVO TIENE UN PERFIL DE TÉCNICO/CONDUCTOR ASIGNADO
-    $tecnico = DB::table('tecnico')
-        ->where('fkuser', $userId)
-        ->where('fkTienda', $fkTiendaUsuario)
-        ->first();
+        $tecnico = DB::table('tecnico')
+            ->where('fkuser', $userId)
+            ->where('fkTienda', $fkTiendaUsuario)
+            ->first();
 
-    // Si no tiene perfil de técnico o no está dado de alta en esta tienda
-    if (!$tecnico) {
-        return view('pilotos.depacho', [
-            'visitas' => [], 
-            'hoy' => $hoy,
-            'centroCostosPiloto' => null,
-            'message' => 'Tu usuario no cuenta con un perfil de Técnico/Conductor asignado a esta sucursal.'
-        ]);
-    }
+        if (!$tecnico) {
+            return view('pilotos.depacho', [
+                'visitas' => [],
+                'hoy' => $hoy,
+                'centroCostosPiloto' => null,
+                'message' => 'Tu usuario no cuenta con un perfil de Técnico/Conductor asignado a esta sucursal.'
+            ]);
+        }
 
-    // El código del técnico es el que define contablemente su ruta/camión
-    $centroCostosPiloto = $tecnico->codigo; 
+        $centroCostosPiloto = $tecnico->codigo;
 
-    // 3. Consultar las visitas asignadas a su código/centro de costos para el día de hoy
-$visitas = DB::table('clientes')
-    ->join('personas', 'clientes.persona_id', '=', 'personas.id')
-    ->leftJoin('despachos_diarios_pilotos', function($join) use ($hoy, $centroCostosPiloto, $fkTiendaUsuario) {
-        $join->on('clientes.id', '=', 'despachos_diarios_pilotos.cliente_id')
-             ->where('despachos_diarios_pilotos.fecha_despacho', $hoy)
-             ->where('despachos_diarios_pilotos.centro_costos', $centroCostosPiloto)
-             ->where('despachos_diarios_pilotos.fkTienda', $fkTiendaUsuario);
-    })
-    ->leftJoin('rutas', 'despachos_diarios_pilotos.ruta_id', '=', 'rutas.id')
-    ->select(
-        'clientes.id as id',
-        // Traemos todas las columnas excepto estatus_entrega para evitar que se duplique
-        'despachos_diarios_pilotos.id as despacho_id',
-        'despachos_diarios_pilotos.fecha_despacho',
-        'despachos_diarios_pilotos.fkTienda',
-        'despachos_diarios_pilotos.centro_costos',
-        'despachos_diarios_pilotos.ruta_id',
-        'despachos_diarios_pilotos.cliente_id',
-        'despachos_diarios_pilotos.orden_visita',
-        'despachos_diarios_pilotos.observaciones',
-        'despachos_diarios_pilotos.created_at',
-        'despachos_diarios_pilotos.updated_at',
-        
-        'personas.razon_social as cliente_nombre',
-        'personas.direccion as cliente_direccion',
-        'personas.numero_documento as cliente_nit',
-        
-        // Si el estatus de entrega es NULL o dice 'rechazado', lo forzamos al texto que necesitas
-        DB::raw("CASE 
-            WHEN despachos_diarios_pilotos.estatus_entrega IS NULL OR despachos_diarios_pilotos.estatus_entrega = 'rechazado' THEN 'sin pedidos a despachar' 
-            ELSE despachos_diarios_pilotos.estatus_entrega 
-        END as estatus_entrega"),
-        
-        // Controlamos también el nombre de la ruta por si acaso
-        DB::raw("COALESCE(rutas.nombre, 'sin pedidos a despachar') as nombre_ruta")
-    )
-    ->orderByRaw('ISNULL(despachos_diarios_pilotos.orden_visita), despachos_diarios_pilotos.orden_visita asc')
-    ->get();
-
-
-
-    // 4. Retornar a la vista corregida (despacho en plural) con su compact completo
-    return view('pilotos.depacho', compact('visitas', 'hoy', 'centroCostosPiloto', 'tecnico'));
-}
-
-
-
-    /**
-     * Actualizar el estatus de la entrega desde el teléfono o la computadora del piloto
-     */
-
-    // 1. HISTORIAL DE COMPRAS
-public function historialCompras($clienteId)
-{
-    try {
-        // NOTA: Revisa si tu tabla se llama 'pedidos', 'ventas' o 'facturas'
-        $historial = DB::table('pedidos') 
-            ->select('id', 'fecha', 'total', 'estado') // Verifica si estas columnas existen
-            ->where('cliente_id', $clienteId)
-            ->orderBy('fecha', 'desc')
-            ->limit(20)
+        $rutasTecnico = DB::table('rutas')
+            ->where('fkTienda', $fkTiendaUsuario)
+            ->where('centro_costos', $centroCostosPiloto)
+            ->where('estatus', 1)
             ->get();
 
-        return response()->json($historial);
+        $rutasYDiaHoy = [];
+        $diaSemanaHoy = $hoyCarbon->dayOfWeekIso;
 
-    } catch (Exception $e) {
-        // Si la consulta falla, envía el mensaje de error real a la consola de JS
-        return response()->json([
-            'error' => true,
-            'mensaje' => $e->getMessage()
-        ], 500);
+        foreach ($rutasTecnico as $ruta) {
+            if ($ruta->tipo_ciclo === 'semanal') {
+                $diaActivo = $diaSemanaHoy;
+            } elseif ($ruta->tipo_ciclo === 'fin_de_semana') {
+                if (!in_array($diaSemanaHoy, [6, 7])) continue;
+                $diaActivo = ($diaSemanaHoy === 6) ? 1 : 2;
+            } else {
+                $fechaInicio = $ruta->fecha_inicio ? Carbon::parse($ruta->fecha_inicio)->startOfDay() : $hoyCarbon;
+                $duracion = max(1, (int) ($ruta->duracion_dias ?? 30));
+
+                if ($hoyCarbon->lt($fechaInicio)) {
+                    continue;
+                }
+
+                $diasTranscurridos = $fechaInicio->diffInDays($hoyCarbon);
+                $diaActivo = ($diasTranscurridos % $duracion) + 1;
+            }
+
+            $rutasYDiaHoy[] = [
+                'ruta_id' => $ruta->id,
+                'dia_semana' => $diaActivo
+            ];
+        }
+
+        if (empty($rutasYDiaHoy)) {
+            return view('pilotos.depacho', [
+                'visitas' => collect([]),
+                'hoy' => $hoy,
+                'centroCostosPiloto' => $centroCostosPiloto,
+                'tecnico' => $tecnico
+            ]);
+        }
+
+        $visitas = DB::table('ruta_dia_cliente as rc')
+            ->join('rutas as r', 'rc.ruta_id', '=', 'r.id')
+            ->join('clientes', 'rc.cliente_id', '=', 'clientes.id')
+            ->join('personas', 'clientes.persona_id', '=', 'personas.id')
+            ->where(function ($q) use ($rutasYDiaHoy) {
+                foreach ($rutasYDiaHoy as $par) {
+                    $q->orWhere(function ($sub) use ($par) {
+                        $sub->where('rc.ruta_id', $par['ruta_id'])
+                            ->where('rc.dia_semana', $par['dia_semana']);
+                    });
+                }
+            })
+            ->leftJoin('despachos_diarios_pilotos as ddp', function ($join) use ($hoy, $centroCostosPiloto, $fkTiendaUsuario) {
+                $join->on('clientes.id', '=', 'ddp.cliente_id')
+                    ->where('ddp.fecha_despacho', $hoy)
+                    ->where('ddp.centro_costos', $centroCostosPiloto)
+                    ->where('ddp.fkTienda', $fkTiendaUsuario);
+            })
+            ->select(
+                'clientes.id as id',
+                'ddp.id as despacho_id',
+                'ddp.fecha_despacho',
+                'ddp.fkTienda',
+                'ddp.centro_costos',
+                'rc.ruta_id',
+                DB::raw('COALESCE(ddp.orden_visita, rc.orden) as orden_visita'),
+                'ddp.observaciones',
+                'personas.razon_social as cliente_nombre',
+                'personas.direccion as cliente_direccion',
+                'personas.numero_documento as cliente_nit',
+                DB::raw("CASE 
+                    WHEN ddp.estatus_entrega IS NULL OR ddp.estatus_entrega = 'rechazado' THEN 'sin pedidos a despachar' 
+                    ELSE ddp.estatus_entrega 
+                END as estatus_entrega"),
+                DB::raw("COALESCE(r.nombre, 'sin pedidos a despachar') as nombre_ruta")
+            )
+            ->orderByRaw('ISNULL(COALESCE(ddp.orden_visita, rc.orden)), COALESCE(ddp.orden_visita, rc.orden) asc')
+            ->get();
+
+        // Capturar ventas no contabilizadas (pedidos activos por despachar)
+// 4. CAPTURAR VENTAS NO CONTABILIZADAS (Pedidos activos por despachar)
+$clienteIds = $visitas->pluck('id')->unique()->toArray();
+
+$ventasActivas = DB::table('ventas')
+    ->whereIn('cliente_id', $clienteIds)
+    ->where('fkTienda', $fkTiendaUsuario)
+    ->where(function ($q) {
+        $q->whereNull('numero_comprobante')
+          ->orWhere('numero_comprobante', '')
+          ->orWhere('numero_comprobante', '0')
+          ->orWhere('numero_comprobante', 'N/A'); // <-- Detecta el 'N/A' de tu captura
+    })
+    ->where('estado', '!=', 0)
+    ->select('id', 'cliente_id', 'total', 'fecha_hora')
+    ->orderBy('id', 'desc')
+    ->get()
+    ->groupBy('cliente_id');
+
+foreach ($visitas as $visita) {
+    $visita->pedidos_activos = $ventasActivas->get($visita->id, collect([]));
+}
+
+
+        return view('pilotos.depacho', compact('visitas', 'hoy', 'centroCostosPiloto', 'tecnico'));
     }
-}
 
-// 2. TOP 10 PRODUCTOS MÁS VENDIDOS
-public function topProductos($clienteId)
+    public function historialCompras($clienteId)
+    {
+        try {
+            $fkTiendaUsuario = session('user_fkTienda');
 
-{
-    $topProductos = DB::table('pedido_detalles') // Tu tabla pivote/detalle de venta
-        ->join('pedidos', 'pedido_detalles.pedido_id', '=', 'pedidos.id')
-        ->join('productos', 'pedido_detalles.producto_id', '=', 'productos.id')
-        ->select(
-            'productos.nombre as producto',
-            DB::raw('SUM(pedido_detalles.cantidad) as total_cantidad'),
-            DB::raw('COUNT(pedido_detalles.id) as veces_comprado')
-        )
-        ->where('pedidos.cliente_id', $clienteId)
-        // Opcional: ->where('pedidos.estado', 'completado') 
-        ->groupBy('productos.id', 'productos.nombre')
-        ->orderBy('total_cantidad', 'desc')
-        ->limit(10)
-        ->get();
+            $historial = DB::table('ventas')
+                ->select(
+                    'id',
+                    DB::raw("DATE_FORMAT(fecha_hora, '%d/%m/%Y %H:%i') as fecha"),
+                    'total',
+                    DB::raw("CASE 
+                        WHEN numero_comprobante IS NULL OR numero_comprobante = '' OR numero_comprobante = '0' THEN 'NO CONTABILIZADO'
+                        ELSE CONCAT('COMP. ', numero_comprobante)
+                    END as estado")
+                )
+                ->where('cliente_id', $clienteId)
+                ->where('fkTienda', $fkTiendaUsuario)
+                ->where('estado', '!=', 0)
+                ->orderBy('fecha_hora', 'desc')
+                ->get();
 
-    return response()->json($topProductos);
-}
+            return response()->json($historial);
+        } catch (Exception $e) {
+            return response()->json([
+                'error' => true,
+                'mensaje' => $e->getMessage()
+            ], 500);
+        }
+    }
+
+    public function topProductos($clienteId)
+    {
+        try {
+            $fkTiendaUsuario = session('user_fkTienda');
+
+            $topProductos = DB::table('producto_venta as pv')
+                ->join('ventas as v', 'pv.venta_id', '=', 'v.id')
+                ->join('productos as p', 'pv.producto_id', '=', 'p.id')
+                ->select(
+                    'p.nombre as producto',
+                    DB::raw('SUM(pv.cantidad) as total_cantidad'),
+                    DB::raw('COUNT(DISTINCT v.id) as veces_comprado')
+                )
+                ->where('v.cliente_id', $clienteId)
+                ->where('v.fkTienda', $fkTiendaUsuario)
+                ->where('pv.fkTienda', $fkTiendaUsuario)
+                ->where('v.estado', '!=', 0)
+                ->groupBy('p.id', 'p.nombre')
+                ->orderByDesc('total_cantidad')
+                ->limit(10)
+                ->get();
+
+            return response()->json($topProductos);
+        } catch (Exception $e) {
+            return response()->json([
+                'error' => true,
+                'mensaje' => $e->getMessage()
+            ], 500);
+        }
+    }
 
     public function actualizarEstatusEntrega(Request $request, $id)
     {
@@ -154,8 +221,6 @@ public function topProductos($clienteId)
                 'updated_at' => now()
             ]);
 
-        return redirect()->back()->with('success', 'Estatus de la entrega actualizado en tus costos.');
+        return redirect()->back()->with('success', 'Estatus de la entrega actualizado correctamente.');
     }
-
-    
 }

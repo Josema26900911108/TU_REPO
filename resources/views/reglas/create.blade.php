@@ -39,14 +39,16 @@
                         <label class="form-label">Cantidad de Paso (Para 3x2 colocar 3)</label>
                         <input type="number" name="cantidad_paso" class="form-control" placeholder="Opcional">
                     </div>
-                    <div class="col-md-3">
-                        <label class="form-label">Tipo de Beneficio</label>
-                        <select name="tipo_beneficio" class="form-select" required>
-                            <option value="precio_fijo">Precio Fijo Rebajado ($)</option>
-                            <option value="porcentaje">Porcentaje de Descuento (%)</option>
-                            <option value="unidad_gratis">Unidad Gratis (Regalo)</option>
-                        </select>
-                    </div>
+<div class="col-md-3">
+    <label class="form-label fw-bold">Tipo de Beneficio</label>
+    <select name="tipo_beneficio" id="tipo_beneficio" class="form-select" onchange="toggleCamposBonificacion()" required>
+        <option value="precio_fijo">Precio Fijo Rebajado (Q.)</option>
+        <option value="porcentaje">Porcentaje de Descuento (%)</option>
+        <option value="unidad_gratis">Unidad(es) Gratis (Mismo o Producto Fijo)</option>
+        <option value="eleccion_libre">Bonificación a Libre Elección (Vendedor escoge)</option>
+    </select>
+</div>
+
                     <div class="col-md-3">
                         <label class="form-label">Valor del Beneficio</label>
                         <input type="number" step="0.0001" name="valor_beneficio" class="form-control" placeholder="Ej: 10.50 o 15%" required>
@@ -81,6 +83,47 @@
                         </div>
                     </div>
                 </div>
+
+                <!-- Panel condicional: Aparece al seleccionar "Unidad(es) Gratis" -->
+<div class="row mt-3 d-none" id="wrapper-producto-bonificado">
+    <div class="col-12">
+        <div class="p-3 bg-success bg-opacity-10 border border-success rounded-3">
+            <label class="form-label fw-bold text-success mb-1">
+                Producto a Entregar como Bonificación (Opcional)
+            </label>
+            <select name="producto_bonificacion_id" id="producto_bonificacion_id" class="form-select">
+                <option value="">-- Bonificar el MISMO producto comprado --</option>
+                @foreach($productos as $prod)
+                    <option value="{{ $prod->id }}">[{{ $prod->codigo }}] {{ $prod->nombre }}</option>
+                @endforeach
+            </select>
+            <small class="text-muted d-block mt-1">
+                Déjalo vacío si el regalo es el mismo producto comprado, o selecciona cuál producto diferente se entrega gratis.
+            </small>
+        </div>
+    </div>
+</div>
+
+<script>
+    function toggleCamposBonificacion() {
+        const tipoBeneficio = document.getElementById('tipo_beneficio').value;
+        const wrapper = document.getElementById('wrapper-producto-bonificado');
+        const inputValor = document.querySelector('input[name="valor_beneficio"]');
+
+        if (tipoBeneficio === 'unidad_gratis') {
+            wrapper.classList.remove('d-none');
+            if (inputValor && (!inputValor.value || inputValor.value == '0')) {
+                inputValor.value = 1; // Evita que se guarde 0 unidades gratis por descuido
+            }
+        } else {
+            wrapper.classList.add('d-none');
+            document.getElementById('producto_bonificacion_id').value = '';
+            if (tipoBeneficio === 'eleccion_libre' && inputValor && (!inputValor.value || inputValor.value == '0')) {
+                inputValor.value = 1;
+            }
+        }
+    }
+</script>
 
                 <div class="card bg-light mb-3">
                     <div class="card-body">

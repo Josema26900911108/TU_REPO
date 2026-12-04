@@ -6,8 +6,16 @@ use Illuminate\Database\Eloquent\Model;
 
 class Ruta extends Model
 {
-    protected $fillable = ['nombre', 'tipo_ciclo'];
 
+protected $fillable = [
+    'fkTienda',
+    'nombre',
+    'tipo_ciclo',
+    'duracion_dias',
+    'fecha_inicio',
+    'centro_costos',
+    'estatus',
+];
     // Obtener todos los clientes asignados a esta ruta
     public function clientes()
     {
