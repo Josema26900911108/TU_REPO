@@ -12,87 +12,55 @@ class ConciliacionController extends Controller
     /**
      * Muestra la tabla comparativa con las diferencias de montos y cantidades
      */
-public function index()
+public function index(Request $request)
 {
-    // Obtener el ID de la tienda desde la sesión con un valor por defecto seguro (0)
-    $tiendaId = session('user_fkTienda', 0);
+    $fkTienda = session('user_fkTienda') ?? auth()->user()->fkTienda ?? 1;
+    $ultimasOrdenes = session('ultimas_ordenes_importadas', []);
 
-    // 🚀 OBLIGAMOS A LARAVEL A TRAER SÓLO LOS REGISTROS DE LA PÁGINA ACTUAL (Ej: 25 filas)
-    $reporte = DB::table(DB::raw("(
-        SELECT 
-            base_cruce.Orden,
-            base_cruce.SKU,
-            IFNULL(cat.Descripcion, 'Sin Descripción en Catálogo') AS Descripcion_Mamo,
-            base_cruce.Cantidad_OT,
-            base_cruce.Cantidad_PT,
-            (base_cruce.Cantidad_OT - base_cruce.Cantidad_PT) AS Diferencia_Cantidad,
-            base_cruce.Costo_OT,
-            base_cruce.Costo_PT,
-            (base_cruce.Costo_OT - base_cruce.Costo_PT) AS Diferencia_Costo,
-            base_cruce.Subtotal_OT,
-            base_cruce.Subtotal_PT,
-            (base_cruce.Subtotal_OT - base_cruce.Subtotal_PT) AS Diferencia_Subtotal,
-            CASE 
-                WHEN ABS(base_cruce.Cantidad_OT - base_cruce.Cantidad_PT) < 0.01 
-                     AND ABS(base_cruce.Subtotal_OT - base_cruce.Subtotal_PT) < 0.01 THEN '✅ Conciliado Perfecto'
-                WHEN base_cruce.Cantidad_PT = 0 THEN '⚠️ No Registrado en PagoTécnico'
-                WHEN base_cruce.Cantidad_OT = 0 THEN '⚠️ No Registrado en Mano de Obra'
-                ELSE '❌ Discrepancia en Valores'
-            END AS Estado_Conciliacion
-        FROM (
-            SELECT 
-                Orden_Llave AS Orden,
-                SKU_Llave AS SKU,
-                SUM(Cant_OT) AS Cantidad_OT,
-                SUM(Cant_PT) AS Cantidad_PT,
-                MAX(Cos_OT) AS Costo_OT,
-                MAX(Cos_PT) AS Costo_PT,
-                SUM(Sub_OT) AS Subtotal_OT,
-                SUM(Sub_PT) AS Subtotal_PT
-            FROM (
-                /* --- BLOQUE A: ARCHIVO IMPORTADO (EXTERNO) --- */
-                SELECT 
-                    LEFT(REGEXP_REPLACE(TRIM(Orden_Trabajo), '[^0-9]', ''), 8) AS Orden_Llave,
-                    TRIM(Id_Servicio) AS SKU_Llave,
-                    Cantidad AS Cant_OT, 0 AS Cant_PT,
-                    COSTO AS Cos_OT, 0 AS Cos_PT,
-                    SUBTOTAL AS Sub_OT, 0 AS Sub_PT
-                FROM ordenes_trabajo
-                WHERE fkTienda = {$tiendaId}
+    // Consulta base filtrada por tienda desde el inicio para aprovechar índices
+    $query = DB::table('ordenes_trabajo as ot')
+        ->select([
+            DB::raw('LEFT(ot.Orden_Trabajo, 8) as Orden'),
+            'ot.Id_Servicio as SKU',
+            DB::raw('SUM(ot.Cantidad) as Cantidad_OT'),
+            DB::raw('SUM(ot.SUBTOTAL) as Subtotal_OT'),
+            DB::raw('COALESCE(pt.Cantidad_PT, 0) as Cantidad_PT'),
+            DB::raw('COALESCE(pt.Subtotal_PT, 0) as Subtotal_PT'),
+            DB::raw('(SUM(ot.Cantidad) - COALESCE(pt.Cantidad_PT, 0)) as Diferencia_Cantidad'),
+            DB::raw('(SUM(ot.SUBTOTAL) - COALESCE(pt.Subtotal_PT, 0)) as Diferencia_Subtotal'),
+            DB::raw("CASE 
+                WHEN pt.Orden IS NULL THEN '❌ No existe en PagoTécnico'
+                WHEN ABS(SUM(ot.SUBTOTAL) - COALESCE(pt.Subtotal_PT, 0)) < 0.01 
+                     AND ABS(SUM(ot.Cantidad) - COALESCE(pt.Cantidad_PT, 0)) < 0.01 THEN '✅ Conciliado'
+                ELSE '⚠️ Discrepancia'
+            END as Estado_Conciliacion")
+        ])
+        ->where('ot.fkTienda', $fkTienda);
 
-                UNION ALL
+    // Si hay órdenes recién importadas en sesión, limitar solo a esas para respuesta instantánea
+    if (!empty($ultimasOrdenes) && !$request->boolean('ver_todo')) {
+        $query->whereIn(DB::raw('LEFT(ot.Orden_Trabajo, 8)'), $ultimasOrdenes);
+    }
+    // Subconsulta pre-agrupada de Pago Técnico filtrada por tienda
+    $subPagoTecnico = DB::table('pagotecnico')
+        ->select([
+            DB::raw('LEFT(Orden, 8) as Orden'),
+            'SKU',
+            DB::raw('SUM(Cantidad) as Cantidad_PT'),
+            DB::raw('SUM(Cantidad * COSTOPAGO) as Subtotal_PT')
+        ])
+        ->where('fkTienda', $fkTienda)
+        ->groupBy(DB::raw('LEFT(Orden, 8)'), 'SKU');
 
-                /* --- BLOQUE B: SISTEMA PROPIO (INTERNO) --- */
-                SELECT 
-                    LEFT(REGEXP_REPLACE(TRIM(pt.Orden), '[^0-9]', ''), 8) AS Orden_Llave,
-                    TRIM(pt.SKU) AS SKU_Llave,
-                    0 AS Cant_OT, pt.Cantidad AS Cant_PT,
-                    0 AS Cos_OT, IFNULL(mamo.CATEGORIACOBRO, pt.COSTOPAGO) AS Cos_PT,
-                    0 AS Sub_OT, (pt.Cantidad * IFNULL(mamo.CATEGORIACOBRO, pt.COSTOPAGO)) AS Sub_PT
-                FROM pagotecnico pt
-                LEFT JOIN (
-                    /* 🚀 FILTRO ACTUALIZADO: Costos filtrados por la tienda actual */
-                    SELECT SKU, MAX(CATEGORIACOBRO) AS CATEGORIACOBRO 
-                    FROM MaterialManoObra 
-                    WHERE fkTienda = {$tiendaId}
-                    GROUP BY SKU
-                ) mamo ON TRIM(pt.SKU) = TRIM(mamo.SKU)
-                WHERE pt.Status IN ('S', 'C') 
-                  AND pt.fkTienda = {$tiendaId}
-            ) universo_plano
-            GROUP BY Orden_Llave, SKU_Llave
-        ) base_cruce
-        LEFT JOIN (
-            /* 🚀 FILTRO ACTUALIZADO: Descripciones filtradas por la tienda actual */
-            SELECT SKU, MAX(Descripcion) AS Descripcion
-            FROM MaterialManoObra
-            WHERE fkTienda = {$tiendaId}
-            GROUP BY SKU
-        ) cat ON TRIM(base_cruce.SKU) = TRIM(cat.SKU)
-    ) as reporte_unificado"))
-    ->orderBy('Estado_Conciliacion', 'desc')
-    ->orderBy('Orden', 'asc')
-    ->paginate(25);
+
+    $reporte = $query
+        ->leftJoinSub($subPagoTecnico, 'pt', function ($join) {
+            $join->on(DB::raw('LEFT(ot.Orden_Trabajo, 8)'), '=', 'pt.Orden')
+                 ->on('ot.Id_Servicio', '=', 'pt.SKU');
+        })
+        ->groupBy(DB::raw('LEFT(ot.Orden_Trabajo, 8)'), 'ot.Id_Servicio', 'pt.Orden', 'pt.Cantidad_PT', 'pt.Subtotal_PT')
+        ->orderByRaw('ABS(SUM(ot.SUBTOTAL) - COALESCE(pt.Subtotal_PT, 0)) DESC')
+        ->paginate(25);
 
     return view('Conciliacion.index', compact('reporte'));
 }
@@ -109,6 +77,8 @@ public function importarCSV(Request $request)
         'archivo_csv' => 'required|file|mimes:csv,txt'
     ]);
 
+    $fkTienda = session('user_fkTienda') ?? auth()->user()->fkTienda ?? 1;
+
     set_time_limit(0);
     ini_set('memory_limit', '512M');
 
@@ -116,34 +86,45 @@ public function importarCSV(Request $request)
         $path = $request->file('archivo_csv')->getRealPath();
         $file = fopen($path, 'r');
 
+        // 1. Detectar automáticamente el separador (, ; \t |)
+        $delimitador = $this->detectarSeparadorCSV($file);
+
         // Omitir la cabecera
-        $cabecera = fgetcsv($file, 0, ","); 
-        
+        $cabecera = fgetcsv($file, 0, $delimitador);
+
         $loteDatos = [];
-        $ordenesProcesadas = []; // 🚀 Array para capturar las órdenes únicas del archivo
+        $ordenesProcesadas = [];
         $contador = 0;
 
-        while (($fila = fgetcsv($file, 0, ",")) !== FALSE) {
-            $idFila = $fila[0];
-            $ordenOriginal = $fila[1];
-            
-            // Limpiamos la orden para guardarla en nuestro buscador de sesión
-            $ordenLimpia = substr(preg_replace('/[^0-9]/', '', trim($ordenOriginal)), 0, 8);
-            if (!empty($ordenLimpia)) {
-                $ordenesProcesadas[$ordenLimpia] = true; // Usar llaves evita duplicados en memoria
+        while (($fila = fgetcsv($file, 0, $delimitador)) !== FALSE) {
+            if (count($fila) < 5 || empty(trim($fila[0] ?? ''))) {
+                continue;
             }
+
+            $idFila = preg_replace('/^\xEF\xBB\xBF/', '', trim($fila[0]));
+            $ordenOriginal = trim($fila[1] ?? '');
+
+            $ordenLimpia = substr(preg_replace('/[^0-9]/', '', $ordenOriginal), 0, 8);
+            if (!empty($ordenLimpia)) {
+                $ordenesProcesadas[$ordenLimpia] = true;
+            }
+
+            // Limpiar codificación UTF-8 y eliminar saltos de línea/tabulaciones que rompen Excel
+            $descripcionRaw = mb_convert_encoding(trim($fila[2] ?? ''), 'UTF-8', 'UTF-8, ISO-8859-1, Windows-1252');
+            $descripcion = trim(preg_replace('/\s+/', ' ', str_replace(["\r\n", "\r", "\n", "\t", ";", ","], ' ', $descripcionRaw)));
 
             $loteDatos[] = [
                 'id'               => $idFila,
                 'Orden_Trabajo'    => $ordenOriginal,
-                'Descripcion'      => $fila[2] ?? null,
-                'Id_Contratista'   => $fila[3] ?? null,
-                'Id_Servicio'      => $fila[4], // SKU
-                'Cantidad'         => floatval($fila[5] ?? 0),
-                'Centro_Mano_Obra' => $fila[6] ?? null,
-                'COSTO'            => floatval($fila[7] ?? 0),
-                'SUBTOTAL'         => floatval($fila[8] ?? 0),
-                'TECNO'            => $fila[9] ?? null,
+                'fkTienda'         => $fkTienda,
+                'Descripcion'      => $descripcion ?: null,
+                'Id_Contratista'   => trim($fila[3] ?? '') ?: null,
+                'Id_Servicio'      => trim($fila[4] ?? ''),
+                'Cantidad'         => floatval(str_replace([',', 'Q', '$', ' '], '', $fila[5] ?? '0')),
+                'Centro_Mano_Obra' => trim($fila[6] ?? '') ?: null,
+                'COSTO'            => floatval(str_replace([',', 'Q', '$', ' '], '', $fila[7] ?? '0')),
+                'SUBTOTAL'         => floatval(str_replace([',', 'Q', '$', ' '], '', $fila[8] ?? '0')),
+                'TECNO'            => trim($fila[9] ?? '') ?: null,
                 'created_at'       => now(),
                 'updated_at'       => now()
             ];
@@ -162,16 +143,39 @@ public function importarCSV(Request $request)
 
         fclose($file);
 
-        // 🚀 GUARDAR EN SESIÓN: Almacenamos la lista de órdenes limpias del archivo actual
         session(['ultimas_ordenes_importadas' => array_keys($ordenesProcesadas)]);
 
-        return redirect()->back()->with('success', "Se cargaron y actualizaron {$contador} registros exitosamente. Ya puedes descargar el reporte específico.");
+        return redirect()->back()->with('success', "Se cargaron y actualizaron {$contador} registros exitosamente en la tienda #{$fkTienda}.");
 
-    } catch (Exception $e) {
+    } catch (\Exception $e) {
         return redirect()->back()->with('error', 'Error al procesar el archivo: ' . $e->getMessage());
     }
 }
 
+private function detectarSeparadorCSV($file): string
+{
+    $separadores = [',', ';', "\t", '|'];
+    $conteos = array_fill_keys($separadores, 0);
+
+    $lineasLeidas = 0;
+    while (($linea = fgets($file)) !== false && $lineasLeidas < 5) {
+        $linea = trim($linea);
+        if ($linea === '') {
+            continue;
+        }
+        foreach ($separadores as $sep) {
+            $conteos[$sep] += substr_count($linea, $sep);
+        }
+        $lineasLeidas++;
+    }
+
+    rewind($file);
+
+    arsort($conteos);
+    $ganador = array_key_first($conteos);
+
+    return ($conteos[$ganador] > 0) ? $ganador : ',';
+}
 public function descargarFormatoCSV()
 {
     return response()->streamDownload(function () {
@@ -379,36 +383,17 @@ public function extraccionMasivaCSV(Request $request)
     ini_set('memory_limit', '512M');
 
     try {
-        // 🚀 RECUPERAR DE SESIÓN: Obtenemos el ID de la tienda del usuario actual
-        $tiendaId = session('user_fkTienda', 0);
+        $tiendaId = session('user_fkTienda') ?? auth()->user()->fkTienda ?? 1;
 
         $path = $request->file('csv_ordenes')->getRealPath();
         $fileInput = fopen($path, 'r');
 
-        // 🔍 DETECTOR DINÁMICO DE DELIMITADOR DE ENTRADA (PC del usuario)
-        $primeraLinea = fgets($fileInput);
-        $delimitadorEntrada = ","; // Por defecto
-        
-        if ($primeraLinea !== false) {
-            $conteoComas = substr_count($primeraLinea, ',');
-            $conteoPuntosComas = substr_count($primeraLinea, ';');
-            $conteoTabuladores = substr_count($primeraLinea, "\t");
+        // Detectar separador de entrada usando tu método auxiliar
+        $delimitadorEntrada = $this->detectarSeparadorCSV($fileInput);
 
-            if ($conteoPuntosComas > $conteoComas) {
-                $delimitadorEntrada = ";";
-            } elseif ($conteoTabuladores > $conteoComas && $conteoTabuladores > $conteoPuntosComas) {
-                $delimitadorEntrada = "\t";
-            }
-        }
-        
-        // Reseteamos el puntero para leer el archivo desde el principio incluyendo la primera línea si no tiene título
-        rewind($fileInput);
-        
         $ordenesFiltro = [];
-        
-        // Recorremos el archivo del usuario con el delimitador correcto detectado
         while (($fila = fgetcsv($fileInput, 0, $delimitadorEntrada)) !== FALSE) {
-            if (isset($fila[0])) { 
+            if (isset($fila[0])) {
                 $ordenLimpia = substr(preg_replace('/[^0-9]/', '', trim($fila[0])), 0, 8);
                 if (!empty($ordenLimpia)) {
                     $ordenesFiltro[$ordenLimpia] = true;
@@ -421,16 +406,9 @@ public function extraccionMasivaCSV(Request $request)
             return redirect()->back()->with('error', 'El archivo subido no contiene números de orden válidos.');
         }
 
-        // Preparar lista segura para el IN SQL
-        $listaOrdenesSql = implode(',', array_map(function($item) {
+        $listaOrdenesSql = implode(',', array_map(function ($item) {
             return "'" . addslashes($item) . "'";
         }, array_keys($ordenesFiltro)));
-
-        // 🔍 DETECTOR DINÁMICO DE DELIMITADOR DE SALIDA (Para evitar celdas amontonadas al descargar)
-        $lang = $request->server('HTTP_ACCEPT_LANGUAGE');
-        $delimitadorSalida = (strpos($lang, 'es') !== false) ? ";" : ",";
-
-        // Ejecutar la consulta relacional inyectando el filtro estricto de fkTienda
         $reporte = DB::select("
             SELECT 
                 base_cruce.Orden,
@@ -463,7 +441,7 @@ public function extraccionMasivaCSV(Request $request)
                     SUM(Sub_OT) AS Subtotal_OT,
                     SUM(Sub_PT) AS Subtotal_PT
                 FROM (
-                    /* --- BLOQUE A: ARCHIVO IMPORTADO (EXTERNO) --- */
+                    /* BLOQUE A: ARCHIVO IMPORTADO */
                     SELECT 
                         LEFT(REGEXP_REPLACE(TRIM(Orden_Trabajo), '[^0-9]', ''), 8) AS Orden_Llave,
                         TRIM(Id_Servicio) AS SKU_Llave,
@@ -471,12 +449,12 @@ public function extraccionMasivaCSV(Request $request)
                         COSTO AS Cos_OT, 0 AS Cos_PT,
                         SUBTOTAL AS Sub_OT, 0 AS Sub_PT
                     FROM ordenes_trabajo
-                    /* 🎯 Filtro por tienda en archivo externo */
                     WHERE fkTienda = {$tiendaId}
+                      AND LEFT(REGEXP_REPLACE(TRIM(Orden_Trabajo), '[^0-9]', ''), 8) IN ($listaOrdenesSql)
 
                     UNION ALL
 
-                    /* --- BLOQUE B: SISTEMA PROPIO (FILTRADO S y C) --- */
+                    /* BLOQUE B: PAGO TÉCNICO */
                     SELECT 
                         LEFT(REGEXP_REPLACE(TRIM(pt.Orden), '[^0-9]', ''), 8) AS Orden_Llave,
                         TRIM(pt.SKU) AS SKU_Llave,
@@ -490,49 +468,50 @@ public function extraccionMasivaCSV(Request $request)
                         WHERE fkTienda = {$tiendaId}
                         GROUP BY SKU
                     ) mamo ON TRIM(pt.SKU) = TRIM(mamo.SKU)
-                    /* 🎯 Filtro por estatus y tienda en sistema interno */
                     WHERE pt.Status IN ('S', 'C')
                       AND pt.fkTienda = {$tiendaId}
+                      AND LEFT(REGEXP_REPLACE(TRIM(pt.Orden), '[^0-9]', ''), 8) IN ($listaOrdenesSql)
                 ) universo_plano
                 GROUP BY Orden_Llave, SKU_Llave
             ) base_cruce
-            /* 🚀 LEFT JOIN AGREGADO: Acoplamiento seguro de la descripción por tienda */
             LEFT JOIN (
                 SELECT SKU, MAX(Descripcion) AS Descripcion
                 FROM MaterialManoObra
                 WHERE fkTienda = {$tiendaId}
                 GROUP BY SKU
             ) cat ON TRIM(base_cruce.SKU) = TRIM(cat.SKU)
-            WHERE base_cruce.Orden IN ($listaOrdenesSql)
             ORDER BY Estado_Conciliacion DESC, base_cruce.Orden ASC
         ");
-
-        // Crear búfer en memoria temporal
         $fileOutput = fopen('php://temp', 'r+');
-        fprintf($fileOutput, chr(0xEF).chr(0xBB).chr(0xBF)); // BOM UTF-8
+        fprintf($fileOutput, chr(0xEF) . chr(0xBB) . chr(0xBF)); // BOM UTF-8
 
-        // Cabeceras actualizadas utilizando el delimitador de salida inteligente
+        $delimitadorSalida = ',';
+
         fputcsv($fileOutput, [
-            'Orden', 
-            'SKU / Servicio', 
-            'Descripción Catálogo', 
-            'Cant. Importada (OT)', 
-            'Cant. PagoTécnico (PT)', 
+            'Orden',
+            'SKU / Servicio',
+            'Descripción Catálogo',
+            'Cant. Importada (OT)',
+            'Cant. PagoTécnico (PT)',
             'Diferencia Cantidad',
-            'Costo Importado (OT) (Q)', 
-            'Costo PagoTécnico (MAMO) (Q)', 
+            'Costo Importado (OT) (Q)',
+            'Costo PagoTécnico (MAMO) (Q)',
             'Diferencia Costo (Q)',
-            'Subtotal Importado (OT) (Q)', 
-            'Subtotal PagoTécnico (PT) (Q)', 
-            'Diferencia Subtotal (Q)', 
+            'Subtotal Importado (OT) (Q)',
+            'Subtotal PagoTécnico (PT) (Q)',
+            'Diferencia Subtotal (Q)',
             'Estado Conciliacion'
         ], $delimitadorSalida);
 
         foreach ($reporte as $row) {
+            // Eliminar saltos de línea, tabulaciones, comillas y comas que parten las filas en Excel
+            $descripcionLimpia = str_replace(["\r\n", "\r", "\n", "\t", '"', ';', ','], ' ', $row->Descripcion_Mamo ?? '');
+            $descripcionLimpia = trim(preg_replace('/\s+/', ' ', $descripcionLimpia));
+
             fputcsv($fileOutput, [
-                $row->Orden, 
+                $row->Orden,
                 $row->SKU,
-                $row->Descripcion_Mamo, 
+                $descripcionLimpia,
                 number_format($row->Cantidad_OT, 2, '.', ''),
                 number_format($row->Cantidad_PT, 2, '.', ''),
                 number_format($row->Diferencia_Cantidad, 2, '.', ''),
@@ -553,15 +532,15 @@ public function extraccionMasivaCSV(Request $request)
         $fileName = 'Extraccion_Conciliacion_Demandada_' . date('Y-m-d_H-i') . '.csv';
 
         return response($csvContent, 200, [
-            "Content-Type"        => "text/csv; charset=UTF-8",
-            "Content-Disposition" => "attachment; filename=\"$fileName\"",
-            "Pragma"              => "no-cache",
-            "Cache-Control"       => "must-revalidate, post-check=0, pre-check=0",
-            "Expires"             => "0"
+            'Content-Type'        => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => "attachment; filename=\"{$fileName}\"",
+            'Pragma'              => 'no-cache',
+            'Cache-Control'       => 'must-revalidate, post-check=0, pre-check=0',
+            'Expires'             => '0',
         ]);
 
-    } catch (Exception $e) {
-        return redirect()->back()->with('error', 'Error en la extracción masiva: ' . $e->getMessage());
+    } catch (\Exception $e) {
+        return redirect()->back()->with('error', 'Error en extracción masiva: ' . $e->getMessage());
     }
 }
 

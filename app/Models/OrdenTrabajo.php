@@ -15,6 +15,7 @@ class OrdenTrabajo extends Model
 
     protected $fillable = [
         'id',
+        'fkTienda', // 🚀 Guardamos la tienda activa del usuario
         'Orden_Trabajo',
         'Descripcion',
         'Id_Contratista',
