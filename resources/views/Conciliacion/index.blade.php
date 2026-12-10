@@ -93,9 +93,10 @@
                     <input type="file" id="archivo_csv" name="archivo_csv" accept=".csv" class="custom-file-input" onchange="mostrarNombreCSV(this)">
                     
                     <!-- Botón de descarga de formato integrado en la misma barra -->
-                    <a href="{{ route('csv.descargar_formato') }}" class="btn btn-outline-secondary">
+                    <a href="{{ route('csv.descargar_formato') }}" download="formato_ordenes_trabajo.csv" class="btn btn-outline-secondary">
                         <i class="fa fa-download me-1"></i> Descargar Formato CSV
                     </a>
+
 
                     <span id="nombre-archivo-csv" class="text-muted small ms-2">Ningún archivo seleccionado</span>
                 </form>

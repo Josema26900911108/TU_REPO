@@ -174,23 +174,13 @@ public function importarCSV(Request $request)
 
 public function descargarFormatoCSV()
 {
-    $nombreArchivo = 'formato_carga_mano_obra.csv';
-
-    $headers = [
-        'Content-Type'        => 'text/csv; charset=UTF-8',
-        'Content-Disposition' => "attachment; filename=\"{$nombreArchivo}\"",
-        'Pragma'              => 'no-cache',
-        'Cache-Control'       => 'must-revalidate, post-check=0, pre-check=0',
-        'Expires'             => '0',
-    ];
-
-    $callback = function () {
+    return response()->streamDownload(function () {
         $file = fopen('php://output', 'w');
 
-        // Agregar BOM de UTF-8 para que Excel abra bien los acentos y evite corrupción de texto
+        // BOM UTF-8 para Excel
         fputs($file, "\xEF\xBB\xBF");
 
-        // Cabecera exacta según los índices $fila[0] a $fila[9] de importarCSV
+        // Cabeceras exactas
         fputcsv($file, [
             'id',
             'Orden_Trabajo',
@@ -204,25 +194,26 @@ public function descargarFormatoCSV()
             'TECNO'
         ], ',');
 
-        // Fila de ejemplo (opcional, ayuda a guiar al usuario)
+        // Fila de ejemplo
         fputcsv($file, [
             '1001',
             '12345678',
-            'Instalacion de servicio fibra',
+            'Instalacion servicio',
             'CONT-01',
-            'SKU-9988',
+            'SKU-001',
             '1',
-            'CENTRO-GT',
+            'CENTRO-01',
             '150.00',
             '150.00',
             'GPON'
         ], ',');
 
         fclose($file);
-    };
-
-    return response()->stream($callback, 200, $headers);
+    }, 'formato_ordenes_trabajo.csv', [
+        'Content-Type' => 'text/csv; charset=UTF-8',
+    ]);
 }
+
 
 /**
  * Exporta EXCLUSIVAMENTE las órdenes que se subieron en la última sesión de importación

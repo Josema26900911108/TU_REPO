@@ -132,7 +132,10 @@ Route::get('/conciliacion', [ConciliacionController::class, 'index'])->name('con
 Route::post('/conciliacion/importar', [ConciliacionController::class, 'importarCSV'])->name('conciliacion.importar');
 Route::get('/conciliacion/exportar', [ConciliacionController::class, 'exportarConciliacion'])->name('conciliacion.exportar');
 Route::post('/conciliacion/extraccion-masiva', [ConciliacionController::class, 'extraccionMasivaCSV'])->name('conciliacion.extraccion-masiva');
-Route::get('/conciliacion/descargar-formato-csv', [ConciliacionController::class, 'descargarFormatoCSV'])->name('csv.descargar_formato');
+// Colócala ANTES de cualquier Route::resource('conciliacion', ...)
+Route::get('/conciliacion/descargar-formato', [ConciliacionController::class, 'descargarFormatoCSV'])
+    ->name('csv.descargar_formato');
+
 
 
 Route::get('/privacidad', [LegalController::class, 'privacidad'])->name('legal.privacidad');
