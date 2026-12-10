@@ -132,6 +132,7 @@ Route::get('/conciliacion', [ConciliacionController::class, 'index'])->name('con
 Route::post('/conciliacion/importar', [ConciliacionController::class, 'importarCSV'])->name('conciliacion.importar');
 Route::get('/conciliacion/exportar', [ConciliacionController::class, 'exportarConciliacion'])->name('conciliacion.exportar');
 Route::post('/conciliacion/extraccion-masiva', [ConciliacionController::class, 'extraccionMasivaCSV'])->name('conciliacion.extraccion-masiva');
+Route::get('/conciliacion/descargar-formato-csv', [ConciliacionController::class, 'descargarFormatoCSV'])->name('csv.descargar_formato');
 
 
 Route::get('/privacidad', [LegalController::class, 'privacidad'])->name('legal.privacidad');
@@ -256,6 +257,11 @@ Route::resource('cash', CashRegisterController::class);
 Route::post('/arqueocaja/store/{arqueocaja}', [ArqueoCajaController::class, 'store'])->name('arqueocaja.store');
 Route::post('/detallecomprobante/update-arqueo', [ArqueoCajaController::class, 'obtenerDetalleArqueoContable'])
      ->name('detallecomprobante.update-arqueo');
+
+Route::post('/cash/abrir-turno', [CashRegisterController::class, 'abrirTurno'])->name('cash.abrir');
+Route::post('/cash/cerrar-turno/{id}', [CashRegisterController::class, 'cerrarTurno'])->name('cash.cerrar');
+Route::post('/cash/trasladar', [CashRegisterController::class, 'trasladarCaja'])->name('cash.trasladar');
+Route::post('/cash/depositar-banco', [CashRegisterController::class, 'depositarBanco'])->name('cash.banco');
 
 
 Route::post('/venta/storeCC', [ventaController::class, 'storeCC'])->name('ventas.storeCC');

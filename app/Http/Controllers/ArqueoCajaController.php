@@ -14,6 +14,8 @@ use App\Models\Tienda;
 use App\Models\Comprobante;
 use App\Models\CuentaContable;
 use App\Models\DetalleComprobante;
+use App\Models\Compra;
+use App\Models\Proveedore;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Log;
 
@@ -288,47 +290,91 @@ public function procesarCierreDinamico(Request $request, $idArqueoApertura)
 }
 
 
-    public function compras($arqueoqueja)
-    {
-
-                    if(!Auth::check()){
-            return redirect()->route('login');
-        }
-
-        $fkTienda = session('user_fkTienda');
-        $Estatus = session('user_estatus');
-
-        $arqueocaja = [];
-        $caja=[];
-
-        $id=$arqueoqueja;
-                // Si el estatus es 'ER', cargar todas las compras
-                if ($Estatus == 'ER') {
-                    $arqueocaja = ArqueoCaja::where('fkCaja',$id)
-                    ->latest()
-                    ->get();
-
-                    $caja=Cash_registers::latest()
-                    ->where('id',$id)
-                    ->first()
-                    ->get();
-
-
-                } else {
-                    $caja=Cash_registers::latest()
-                    ->where('id',$id)
-                    ->first()
-                    ->get();
-
-                    $arqueocaja = ArqueoCaja::latest()
-                    ->where('fkCaja',$id)
-                    ->latest()
-                    ->get();
-                }
-
-
-        return view('arqueocaja.compras',compact('arqueocaja','caja'));
+public function compras($idCaja)
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    $fkTienda = session('user_fkTienda');
+    $Estatus = session('user_estatus');
+
+    // 1. Caja física y turno abierto actual ('A')
+    $caja = Cash_registers::where('id', $idCaja)->get();
+    $arqueocaja = ArqueoCaja::where('fkCaja', $idCaja)
+        ->where('Estatus', 'A')
+        ->latest()
+        ->get();
+
+    // 2. Inicializar colecciones
+    $compras = [];
+    $productos = [];
+
+    // 3. Cargar Compras y Productos según el rol (ER vs Tienda)
+    if ($Estatus == 'ER') {
+        $compras = Compra::with(['comprobante', 'proveedore.persona', 'tienda'])
+            ->whereHas('comprobante', function ($query) {
+                $query->where('ClaveVista', 'DC');
+            })
+            ->whereIn('estado', [1, 2, 3])
+            ->whereNotNull('proveedore_id')
+            ->latest()
+            ->get();
+
+        $productos = Producto::with(['comprobante', 'proveedore.persona', 'tienda'])
+            ->whereIn('estado', [1, 2, 3])
+            ->latest()
+            ->get();
+    } else {
+        $compras = Compra::with(['comprobante', 'proveedore.persona', 'tienda'])
+            ->where('fkTienda', $fkTienda)
+            ->whereHas('comprobante', function ($query) {
+                $query->where('ClaveVista', 'DC');
+            })
+            ->whereIn('estado', [1, 2, 3])
+            ->whereNotNull('proveedore_id')
+            ->latest()
+            ->get();
+
+        $productos = Producto::with(['comprobante', 'proveedore.persona', 'tienda'])
+            ->where('fkTienda', $fkTienda)
+            ->whereIn('estado', [1, 2, 3])
+            ->latest()
+            ->get();
+    }
+
+    // 4. Catálogos adicionales del formulario
+    $comprobantes = \App\Models\Comprobante::where('ClaveVista', 'DC')->get();
+    $proveedores = \App\Models\Proveedore::with('persona')->get();
+
+    // 5. Variables requeridas por la plantilla reutilizada (ventas/compras en caja)
+    $idventa = 0;
+    $selectedItemId = null;
+    $selectedItemIdcomp = null;
+    $comprobantenumero = '';
+    $clientes = \App\Models\Cliente::with('persona')->get();
+    $cuentasContables = \Illuminate\Support\Facades\DB::table('cuentas_contables')->get();
+    $ventacabecera = [];
+
+    return view('arqueocaja.compras', compact(
+        'arqueocaja',
+        'caja',
+        'compras',
+        'productos',
+        'comprobantes',
+        'proveedores',
+        'idventa',
+        'selectedItemId',
+        'selectedItemIdcomp',
+        'comprobantenumero',
+        'clientes',
+        'cuentasContables',
+        'ventacabecera'
+    ));
+
+
+}
+
     public function panel($arqueoqueja)
     {
         if(!Auth::check()){

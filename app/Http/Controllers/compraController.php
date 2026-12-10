@@ -436,9 +436,67 @@ foreach ($lotesPorActualizar as $loteUpdate) {
         ->update(['cantidad' => $loteUpdate['cantidad']]);
 }
 
+// =========================================================================
+// 👇 PEGAR AQUÍ EL BLOQUE DE ARQUEO DE CAJA (COMPRAS / SALIDAS)
+// =========================================================================
+$turnoActivo = DB::table('arqueocaja')
+    ->where('user_id', $id)
+    ->where('Estatus', 'A')
+    ->first();
+
+if ($turnoActivo) {
+    $detallesArqueo = DB::table('detalle_comprobantes')
+        ->where('fkComprobante', $comprobante_id)
+        ->whereNotNull('tipo_arqueo')
+        ->where('tipo_arqueo', '!=', 'NO_APLICA')
+        ->get();
+
+    $mapaColumnas = [
+        'OG' => 'OG',    // Otros Gastos / Salidas -> OG
+        'CE' => 'OG',    // Si el comprobante de compra mueve efectivo de caja, suma a salidas (OG)
+        'VO' => 'VO',
+        'CC' => 'CC',
+        'D'  => 'D',
+        'CH' => 'ChCo',
+        'VA' => 'vales',
+    ];
+
+    foreach ($detallesArqueo as $det) {
+        $columnaDestino = $mapaColumnas[$det->tipo_arqueo] ?? null;
+        if (!$columnaDestino) continue;
+
+        $montoCuenta = $this->evaluarFormula($det->formula ?? 'A', floatval($compra->total));
+
+        if ($montoCuenta > 0) {
+            DB::table('arqueocaja')
+                ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
+                ->increment($columnaDestino, $montoCuenta);
+
+            DB::table('caja')->insert([
+                'tipo_movimiento' => 'COMPRA_' . $det->tipo_arqueo,
+                'monto'           => -$montoCuenta,
+                'saldo'           => 0,
+                'descripcion'     => "Pago Compra #{$compra->id} [{$det->tipo_arqueo}] - {$numero_comprobante}",
+                'EstatusContable' => 'C',
+                'idVenta'         => 0,
+                'idCompra'        => $compra->id,
+                'idArqueoCaja'    => $turnoActivo->idArqueoCaja,
+                'idCaja'          => $turnoActivo->fkCaja,
+                'EstatusArqueo'   => 'A',
+                'fkTienda'        => $fkTienda,
+                'fkBanco'         => 0,
+                'fkOtro'          => 0,
+                'created_at'      => now(),
+                'updated_at'      => now(),
+            ]);
+        }
+    }
+}
+// =========================================================================
 
         DB::commit();
         return redirect()->route('compras.index')->with('success', 'Compra registrada con éxito.');
+
 
 } catch (\Exception $e) {
     DB::rollBack();

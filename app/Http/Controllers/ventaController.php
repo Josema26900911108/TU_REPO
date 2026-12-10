@@ -1679,9 +1679,68 @@ public function storeCC(UpdateVentaRequest $request)
         // 6. FINALIZAR VENTA
         $venta->update(['estado' => 2, 'fkFolio' => $folio->idFolio]);
 
+        // =========================================================================
+        // 👇 PEGAR AQUÍ EL BLOQUE DE ARQUEO DE CAJA (VENTAS)
+        // =========================================================================
+        $turnoActivo = DB::table('arqueocaja')
+            ->where('user_id', $user_id)
+            ->where('Estatus', 'A')
+            ->first();
+
+        if ($turnoActivo) {
+            $detallesArqueo = DB::table('detalle_comprobantes')
+                ->where('fkComprobante', $venta->comprobante_id)
+                ->whereNotNull('tipo_arqueo')
+                ->where('tipo_arqueo', '!=', 'NO_APLICA')
+                ->get();
+
+            $mapaColumnas = [
+                'CE' => 'VD',    // Efectivo -> Ventas Efectivo (VD)
+                'VO' => 'VO',    // Otros Medios -> VO
+                'CC' => 'CC',    // Crédito -> CC
+                'D'  => 'D',     // Descuentos -> D
+                'OG' => 'OG',    // Otros Gastos -> OG
+                'CH' => 'ChCo',  // Cheques -> ChCo
+                'VA' => 'vales', // Vales -> vales
+            ];
+
+            foreach ($detallesArqueo as $det) {
+                $columnaDestino = $mapaColumnas[$det->tipo_arqueo] ?? null;
+                if (!$columnaDestino) continue;
+
+                $montoCuenta = $this->evaluarFormula($det->formula ?? 'A', floatval($venta->total));
+
+                if ($montoCuenta > 0) {
+                    DB::table('arqueocaja')
+                        ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
+                        ->increment($columnaDestino, $montoCuenta);
+
+                    DB::table('caja')->insert([
+                        'tipo_movimiento' => 'VENTA_' . $det->tipo_arqueo,
+                        'monto'           => $montoCuenta,
+                        'saldo'           => $montoCuenta,
+                        'descripcion'     => "Venta #{$venta->id} [{$det->tipo_arqueo}] - {$venta->numero_comprobante}",
+                        'EstatusContable' => 'C',
+                        'idVenta'         => $venta->id,
+                        'idCompra'        => 0,
+                        'idArqueoCaja'    => $turnoActivo->idArqueoCaja,
+                        'idCaja'          => $turnoActivo->fkCaja,
+                        'EstatusArqueo'   => 'A',
+                        'fkTienda'        => $fkTienda,
+                        'fkBanco'         => 0,
+                        'fkOtro'          => 0,
+                        'created_at'      => now(),
+                        'updated_at'      => now(),
+                    ]);
+                }
+            }
+        }
+        // =========================================================================
+
         DB::commit();
         Cache::forget($lockKey);
         return redirect()->route('ventas.show', $venta->id)->with('success', 'Cierre de caja exitoso');
+
 
     } catch (\Exception $e) {
         DB::rollBack();

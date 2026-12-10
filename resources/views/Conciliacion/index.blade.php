@@ -63,7 +63,6 @@
         <li class="breadcrumb-item active">Conciliación de Materiales</li>
     </ol>
 </div>
-
 <ul class="nav nav-tabs" id="conciliacionTabs" role="tablist">
     <li class="nav-item" role="presentation">
         <button class="nav-link active" id="datos-tab" data-bs-toggle="tab" data-bs-target="#datos" type="button" role="tab">
@@ -79,6 +78,7 @@
         <div class="card shadow-sm border-0 bg-light p-3 mb-4">
             <div class="card-body">
                 <div class="row align-items-center g-3">
+                    <!-- Columna izquierda: Subida de CSV -->
                     <div class="col-12 col-md-8">
                         <h6 class="fw-bold text-secondary mb-2"><i class="fa fa-file-csv me-1"></i> Cargar Órdenes de Trabajo (Archivo CSV)</h6>
                         <form action="{{ route('conciliacion.importar') }}" method="POST" enctype="multipart/form-data" class="d-flex align-items-center gap-2 flex-wrap">
@@ -93,9 +93,18 @@
                             <span id="nombre-archivo-csv" class="text-muted small ms-2">Ningún archivo seleccionado</span>
                         </form>
                     </div>
+
+                    <!-- Columna derecha: Descarga de plantilla -->
+                    <div class="col-12 col-md-4 text-md-end border-start-md">
+                        <h6 class="fw-bold text-secondary mb-2"><i class="fa fa-info-circle me-1"></i> Plantilla de Carga</h6>
+                        <a href="{{ route('conciliacion.descargar_formato') }}" class="btn btn-outline-secondary">
+                            <i class="fa fa-download me-1"></i> Descargar Formato CSV
+                        </a>
+                    </div>
                 </div>
             </div>
         </div>
+
 
 <div class="card shadow-sm border-0 bg-light p-3 mb-4">
     <button type="button" class="btn btn-dark btn-sm px-3 shadow-sm" data-bs-toggle="modal" data-bs-target="#modalConciliacionMasiva">

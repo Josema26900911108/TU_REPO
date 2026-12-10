@@ -135,6 +135,7 @@ class PermissionSeeder extends Seeder
             'caja-cobrar-venta',
             'caja-anular-venta',
             'caja-ver-venta',
+            'ver-todas-cajas',
             //Permisos
             'ver-permiso',
             'crear-permiso',

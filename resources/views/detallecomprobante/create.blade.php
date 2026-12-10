@@ -66,6 +66,21 @@
                             <input type="number" name="valorminimo" id="valorminimo" class="form-control" step="0.1">
                         </div>
 
+                        <div class="col-sm-8 mb-2">
+    <label for="tipo_arqueo" class="form-label fw-bold">Clasificación en Arqueo de Caja:</label>
+    <select name="tipo_arqueo" id="tipo_arqueo" class="form-select">
+        <option value="NO_APLICA" selected>No aplica (Cuentas de IVA, Ventas, Inventario, etc.)</option>
+        <option value="CE">CE - Cuenta de Efectivo (Suma a VD)</option>
+        <option value="VO">VO - Otros Medios (Tarjeta / Transferencia)</option>
+        <option value="CC">CC - Ventas al Crédito</option>
+        <option value="D">D - Descuentos</option>
+        <option value="OG">OG - Otros Gastos / Salidas de Caja</option>
+        <option value="CH">CH - Cheques</option>
+        <option value="VA">VA - Vales</option>
+    </select>
+</div>
+
+
                         <!-----botón para agregar--->
                         <div class="col-12 mb-4 mt-2 text-end">
                             <button id="btn_agregar" class="btn btn-primary" type="button">Agregar</button>
@@ -83,6 +98,8 @@
                                             <th class="text-white">Formula</th>
                                             <th class="text-white">Minimo</th>
                                             <th class="text-white">Descripcion</th>
+                                            <th class="text-white">Tipo Arqueo</th>
+
                                             <th></th>
                                         </tr>
                                     </thead>
@@ -254,6 +271,9 @@
         let formulaEvaluada = formulas.replace(/A/g, A); // Reemplaza todas las apariciones de A por 100
         let resultado = math.evaluate(formulaEvaluada);
         resultado = parseFloat(resultado.toFixed(2));
+        let tipoArqueo = $('#tipo_arqueo').val() || 'NO_APLICA';
+        let txtTipoArqueo = $('#tipo_arqueo option:selected').text();
+
         //Validaciones
         //1.Para que los campos no esten vacíos
         if (nombre != '' && nombre != undefined && formula != '' && formula != undefined && resultado != '' ) {
@@ -285,6 +305,7 @@
                         '<td><input type="hidden" name="arrayformula[]" value="' + formulas + '">' + formulas + '</td>' +
                         '<td><input type="hidden" name="arrayvalorminimo[]" value="' + resultado + '">' + resultado + '</td>'+
                         '<td><input type="hidden" name="arraynombre[]" value="' + nombre + '">' + nombre + '</td>' +
+                        '<td><input type="hidden" name="arraytipo_arqueo[]" value="' + tipoArqueo + '">' + tipoArqueo + '</td>' +
                         '<td><button class="btn btn-danger" type="button" onClick="eliminarProducto(' + cont + ')"><i class="fa-solid fa-trash"></i></button></td>' + +
                         '</tr>';
 

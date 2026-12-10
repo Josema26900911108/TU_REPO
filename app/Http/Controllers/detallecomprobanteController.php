@@ -125,44 +125,44 @@ return response()->json($detallecomprobante);
     public function store(Request $request)
     {
         $request->validate([
-            'arraynombre.*' => 'required|string|max:255',
-            'arrayNaturaleza.*' => 'required|string|max:2',
-            'arrayformula.*' => 'required|string|max:255',
-            'arrayvalorminimo.*' => 'required|numeric|min:0',
+            'arraynombre.*'          => 'required|string|max:255',
+            'arrayNaturaleza.*'      => 'required|string|max:2',
+            'arrayformula.*'         => 'required|string|max:255',
+            'arrayvalorminimo.*'     => 'required|numeric|min:0',
             'arraycuentacontable_id.*' => 'nullable|exists:cuentas_contables,id',
+            'arraytipo_arqueo.*'     => 'nullable|string|max:15',
         ]);
 
-        $arraycomprobanteId = $request->input('arrayidcomprobante'); // Id del comprobante
-
-        $arraynombres = $request->input('arraynombre');
-        $arrayformulas = $request->input('arrayformula');
-        $arrayvaloresminimos = $request->input('arrayvalorminimo');
+        $arraycomprobanteId    = $request->input('arrayidcomprobante');
+        $arraynombres          = $request->input('arraynombre');
+        $arrayformulas         = $request->input('arrayformula');
+        $arrayvaloresminimos   = $request->input('arrayvalorminimo');
         $arraycuentascontables = $request->input('arraycuentacontable_id');
-        $arraynaturalezas = $request->input('arrayNaturaleza');
+        $arraynaturalezas      = $request->input('arrayNaturaleza');
+        $arraytiposArqueo      = $request->input('arraytipo_arqueo', []);
 
         DetalleComprobante::where('fkComprobante', $arraycomprobanteId[0])->delete();
 
-
-        // Insertar múltiples detalles de comprobantes
         foreach ($arraynombres as $index => $nombre) {
+            $tipoArq = $arraytiposArqueo[$index] ?? 'NO_APLICA';
+
             DB::table('detalle_comprobantes')->insert([
-                'nombre' => (string)$nombre,
-                'formula' => (string)$arrayformulas[$index],
-                'Naturaleza' => (string)$arraynaturalezas[$index],
-                'valorminimo' => (float)$arrayvaloresminimos[$index],
-                'fkComprobante' => $arraycomprobanteId[$index], // El id del comprobante es el mismo para todos
-                'fkCuentaContable' => $arraycuentascontables[$index] ?? null, // Permitir valor nulo
-                'created_at' => now(),
-                'updated_at' => now(),
+                'nombre'           => (string) $nombre,
+                'formula'          => (string) $arrayformulas[$index],
+                'Naturaleza'       => (string) $arraynaturalezas[$index],
+                'valorminimo'      => (float) $arrayvaloresminimos[$index],
+                'fkComprobante'    => $arraycomprobanteId[$index],
+                'fkCuentaContable' => $arraycuentascontables[$index] ?? null,
+                'tipo_arqueo'      => ($tipoArq === 'NO_APLICA') ? null : $tipoArq,
+                'created_at'       => now(),
+                'updated_at'       => now(),
             ]);
         }
 
-
-        // Retorna una respuesta
-
-
         return redirect()->route('comprobante.index')->with('success', 'Se ha agregado Exitosamente');
     }
+
+    
 public function edit(Comprobante $comprobante) {
     if (!$comprobante) {
         return redirect()->route('comprobante.index')->with('error', 'Comprobante no encontrado');
