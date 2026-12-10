@@ -3,8 +3,8 @@
 @section('title', 'Conciliación de Órdenes')
 
 @push('css-datatable')
-<link rel="stylesheet" type="text/css" href="https://datatables.net">
-<link rel="stylesheet" type="text/css" href="https://datatables.net">
+<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/1.13.6/css/jquery.dataTables.min.css">
+<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/buttons/2.4.1/css/buttons.dataTables.min.css">
 @endpush
 
 @push('css')
@@ -228,14 +228,12 @@
 
 @push('js')
 <script src="https://jquery.com"></script>
-<script src="https://jsdelivr.net"></script>
-<script src="https://jsdelivr.net"></script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
 <!-- DataTables JS nativos -->
-<script type="text/javascript" src="https://datatables.net"></script>
-<script src="https://datatables.net"></script>
-<script src="https://datatables.net"></script>
-<script src="https://datatables.net"></script>
+<script src="https://cdn.datatables.net/buttons/2.4.1/js/dataTables.buttons.min.js"></script>
+<script src="https://cdn.datatables.net/buttons/2.4.1/js/buttons.html5.min.js"></script>
+<script src="https://cdn.datatables.net/buttons/2.4.1/js/buttons.print.min.js"></script>
 <script src="https://cloudflare.com"></script>
 
 <script>
