@@ -96,7 +96,7 @@ class ExpedienteTecnologiaService
 
         // Catálogo ligero por SKU usando CATEGORIACOBRO
         $catalogoSku = [];
-        $cursorMamo = DB::table('materialmanoobra')
+        $cursorMamo = DB::table('MaterialManoObra')
             ->where(function ($q) use ($tiendaId) {
                 $q->where('fkTienda', $tiendaId)
                   ->orWhereNull('fkTienda');
@@ -374,7 +374,7 @@ class ExpedienteTecnologiaService
             }
         }
 
-        $unidades = DB::table('materialmanoobra')
+        $unidades = DB::table('MaterialManoObra')
             ->where('fkTienda', $tiendaId)
             ->whereNotNull('unidadmedida')
             ->where('unidadmedida', '!=', '')

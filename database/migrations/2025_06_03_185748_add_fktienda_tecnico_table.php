@@ -9,7 +9,7 @@ return new class extends Migration
     public function up(): void
     {
         $tablas = [
-            'materialmanoobra',
+            'MaterialManoObra',
             'documentosap',
             'eta',
         ];
@@ -34,7 +34,7 @@ return new class extends Migration
     public function down(): void
     {
         $tablas = [
-            'materialmanoobra',
+            'MaterialManoObra',
             'documentosap',
             'eta',
         ];
