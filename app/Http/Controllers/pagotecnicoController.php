@@ -296,6 +296,217 @@ public function index(Request $request)
     ));
 }
 
+private function obtenerDatosPorTecnologia(array $ordenes, int $tiendaId)
+{
+    // 1. Obtener expedientes base vinculando los primeros 8 caracteres de la Orden
+    $expedientesRaw = DB::table('expedientetecnico as ex')
+        ->leftJoin('tecnico as t', 'ex.fkTecnico', '=', 't.id')
+        ->whereIn(DB::raw('SUBSTRING(ex.Orden, 1, 8)'), $ordenes)
+        ->where('ex.fkTienda', $tiendaId)
+        ->select([
+            'ex.id', DB::raw('SUBSTRING(ex.Orden, 1, 8) as Orden'), 'ex.Orden as OrdenCompleta',
+            'ex.virtual', 'ex.Tipo_orden', 'ex.Tipo_servicio', 'ex.NOMBRECLIENTE',
+            'ex.DIRECCION', 'ex.FECHAINSTALACION', 'ex.OBS', 'ex.firma_cliente',
+            'ex.SIGLASCENTRAL', 'ex.AREA', 'ex.fkTecnico',
+            't.nombre as tecnico_nombre', 't.codigo as tecnico_codigo'
+        ])
+        ->get();
+
+    if ($expedientesRaw->isEmpty()) {
+        return collect();
+    }
+
+    $expedientesIds = $expedientesRaw->pluck('id')->toArray();
+    $mapaExpedienteOrden = $expedientesRaw->pluck('Orden', 'id')->toArray(); // [id => Orden8]
+
+    // 2. Cargar todo el árbol de categorías de la tienda para resolver nodos raíz en memoria
+    $arbolCategorias = DB::table('treematerialescategoria')
+        ->where('fkTienda', $tiendaId)
+        ->get()
+        ->keyBy('id');
+
+    // Función auxiliar para subir hasta el nodo raíz (padre_id null o 0)
+    $obtenerNodoRaiz = function ($nodoId) use ($arbolCategorias) {
+        $actual = $arbolCategorias->get($nodoId);
+        $visitados = [];
+        while ($actual && !empty($actual->padre_id) && $actual->padre_id > 0) {
+            if (in_array($actual->id, $visitados)) break; // Evitar ciclos infinitos
+            $visitados[] = $actual->id;
+            $padre = $arbolCategorias->get($actual->padre_id);
+            if (!$padre) break;
+            $actual = $padre;
+        }
+        return $actual; // Retorna el objeto nodo raíz (id, nombre)
+    };
+
+    // Mapa rápido de SKU -> Nodo Raíz en treematerialescategoria
+    $mapaSkuRaizArbol = [];
+    foreach ($arbolCategorias as $nodo) {
+        if (!empty($nodo->SKU)) {
+            $skuKey = trim($nodo->SKU);
+            if (!isset($mapaSkuRaizArbol[$skuKey])) {
+                $mapaSkuRaizArbol[$skuKey] = $obtenerNodoRaiz($nodo->id);
+            }
+        }
+    }
+
+    // 3. MATERIALES: Desde movimientomateriales donde TIPO != 'MO'
+    $materialesRaw = DB::table('movimientomateriales as mm')
+        ->leftJoin('MaterialManoObra as mamo', 'mm.SKU', '=', 'mamo.SKU')
+        ->leftJoin('treematerialescategoria as tmc', 'mm.fkTecnologiaarbol', '=', 'tmc.id')
+        ->whereIn('mm.fkExpediente', $expedientesIds)
+        ->where('mm.fkTienda', $tiendaId)
+        ->where(function ($q) {
+            $q->whereNull('mm.TIPO')
+              ->orWhere(DB::raw("UPPER(TRIM(mm.TIPO))"), '!=', 'MO');
+        })
+        ->select([
+            'mm.fkExpediente', 'mm.SKU', 'mm.cantidad', 'mm.COSTO', 'mm.serie',
+            'mm.fkTecnologiaarbol', 'tmc.nombre as tecnologia_nombre',
+            'mamo.Descripcion', 'mamo.unidadmedida'
+        ])
+        ->get();
+
+    // 4. MANO DE OBRA: Desde pagotecnico + 3 Prioridades
+    $pagosRaw = DB::table('pagotecnico')
+        ->whereIn(DB::raw('SUBSTRING(Orden, 1, 8)'), $ordenes)
+        ->where('fkTienda', $tiendaId)
+        ->get();
+
+    $skusPagos = $pagosRaw->pluck('SKU')->filter()->unique()->toArray();
+
+    // Prioridad 1: Movimientos actuales de estos expedientes (para hacer match por expediente y SKU)
+    $movimientosActuales = DB::table('movimientomateriales')
+        ->whereIn('fkExpediente', $expedientesIds)
+        ->where('fkTienda', $tiendaId)
+        ->whereNotNull('fkTecnologiaarbol')
+        ->select('fkExpediente', 'SKU', 'fkTecnologiaarbol')
+        ->get();
+
+    // Indexar match exacto: "Orden8|SKU" => fkTecnologiaarbol
+    $mapaMatchExacto = [];
+    foreach ($movimientosActuales as $mov) {
+        $ord8 = $mapaExpedienteOrden[$mov->fkExpediente] ?? '';
+        if ($ord8 !== '') {
+            $llave = $ord8 . '|' . trim($mov->SKU);
+            $mapaMatchExacto[$llave] = $mov->fkTecnologiaarbol;
+        }
+    }
+
+    // Prioridad 2: Histórico más reciente por SKU en movimientomateriales
+    $mapaHistoricoReciente = [];
+    if (!empty($skusPagos)) {
+        $historicos = DB::table('movimientomateriales')
+            ->where('fkTienda', $tiendaId)
+            ->whereIn('SKU', $skusPagos)
+            ->whereNotNull('fkTecnologiaarbol')
+            ->orderBy('created_at', 'desc')
+            ->orderBy('id', 'desc')
+            ->select('SKU', 'fkTecnologiaarbol')
+            ->get();
+
+        foreach ($historicos as $hist) {
+            $skuKey = trim($hist->SKU);
+            if (!isset($mapaHistoricoReciente[$skuKey])) {
+                $mapaHistoricoReciente[$skuKey] = $hist->fkTecnologiaarbol;
+            }
+        }
+    }
+
+    // 5. Estructurar resultados agrupados por Tecnología
+    $grupos = [];
+
+    $inicializarTecnologia = function ($tecId, $tecNombre) use (&$grupos) {
+        $clave = empty($tecNombre) ? 'SIN_TECNOLOGIA' : strtoupper(trim($tecNombre));
+        if (!isset($grupos[$clave])) {
+            $grupos[$clave] = [
+                'id' => $tecId,
+                'nombre' => $clave,
+                'mano_obra' => collect(),
+                'materiales' => collect(),
+                'expedientes_ids' => []
+            ];
+        }
+        return $clave;
+    };
+
+    // Procesar Materiales
+    foreach ($materialesRaw as $mat) {
+        $tecNombre = $mat->tecnologia_nombre;
+        if (empty($tecNombre) && !empty($mat->fkTecnologiaarbol) && $arbolCategorias->has($mat->fkTecnologiaarbol)) {
+            $tecNombre = $arbolCategorias->get($mat->fkTecnologiaarbol)->nombre;
+        }
+        $clave = $inicializarTecnologia($mat->fkTecnologiaarbol, $tecNombre);
+        $ordenStr = $mapaExpedienteOrden[$mat->fkExpediente] ?? '';
+
+        $grupos[$clave]['materiales']->push((object)[
+            'orden'       => $ordenStr,
+            'expediente_id' => $mat->fkExpediente,
+            'sku'         => $mat->SKU,
+            'descripcion' => $mat->Descripcion ?? 'Material sin descripción',
+            'unidad'      => $mat->unidadmedida ?? 'UNIDAD',
+            'serie'       => $mat->serie,
+            'cantidad'    => floatval($mat->cantidad),
+            'costo'       => floatval($mat->COSTO),
+            'subtotal'    => floatval($mat->cantidad) * floatval($mat->COSTO),
+        ]);
+        $grupos[$clave]['expedientes_ids'][] = $mat->fkExpediente;
+    }
+
+    // Procesar Mano de Obra con las 3 prioridades
+    foreach ($pagosRaw as $pago) {
+        $ord8 = substr(trim($pago->Orden), 0, 8);
+        $skuKey = trim($pago->SKU);
+        $llaveMatch = $ord8 . '|' . $skuKey;
+
+        $tecIdFinal = null;
+        $tecNombreFinal = null;
+
+        // PRIORIDAD 1: Match entre pagotecnico y movimientomateriales
+        if (isset($mapaMatchExacto[$llaveMatch])) {
+            $tecIdFinal = $mapaMatchExacto[$llaveMatch];
+            $tecNombreFinal = $arbolCategorias->get($tecIdFinal)->nombre ?? null;
+        }
+        // PRIORIDAD 2: Histórico más reciente en movimientomateriales por SKU
+        elseif (isset($mapaHistoricoReciente[$skuKey])) {
+            $tecIdFinal = $mapaHistoricoReciente[$skuKey];
+            $tecNombreFinal = $arbolCategorias->get($tecIdFinal)->nombre ?? null;
+        }
+        // PRIORIDAD 3: Nodo raíz en treematerialescategoria por SKU
+        elseif (isset($mapaSkuRaizArbol[$skuKey])) {
+            $nodoRaiz = $mapaSkuRaizArbol[$skuKey];
+            $tecIdFinal = $nodoRaiz->id;
+            $tecNombreFinal = $nodoRaiz->nombre;
+        }
+
+        $clave = $inicializarTecnologia($tecIdFinal, $tecNombreFinal);
+        $expObj = $expedientesRaw->firstWhere('Orden', $ord8);
+
+        $grupos[$clave]['mano_obra']->push((object)[
+            'orden'         => $ord8,
+            'expediente_id' => $expObj->id ?? null,
+            'sku'           => $pago->SKU,
+            'descripcion'   => $pago->Descripcion,
+            'unidad'        => 'UNIDAD',
+            'cantidad'      => floatval($pago->Cantidad),
+            'costo'         => floatval($pago->COSTOPAGO),
+            'subtotal'      => floatval($pago->Cantidad) * floatval($pago->COSTOPAGO),
+        ]);
+
+        if ($expObj) {
+            $grupos[$clave]['expedientes_ids'][] = $expObj->id;
+        }
+    }
+
+    // Adjuntar los objetos completos de expedientes únicos a cada tecnología
+    foreach ($grupos as $clave => &$grupo) {
+        $idsUnicos = array_unique($grupo['expedientes_ids']);
+        $grupo['expedientes'] = $expedientesRaw->whereIn('id', $idsUnicos)->values();
+    }
+
+    return collect($grupos);
+}
+
 
 public function movimiento(Request $request)
 {

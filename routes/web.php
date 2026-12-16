@@ -495,7 +495,7 @@ Route::any('/etadirect-AutomataValidarMamoOrden', [etadirectController::class, '
 Route::any('/etadirect-ExcelAutomataValidarMamoOrden', [etadirectController::class, 'AutomataValidarMamoOrdenExcel'])
      ->name('etadirect.AutomataValidarMamoOrdenExcel');
 
-    Route::get('/reportes/verificar-estado', [ReporteOrdenesFirmadasController::class, 'verificarEstadoReporte'])->name('reportes.verificar-estado');
+    
 
 Route::get('/reportes/descargar/{archivo}', function ($archivo) {
     $path = storage_path('app/public/reportes/' . $archivo);
@@ -684,6 +684,7 @@ Route::delete('/eliminartecnico/{id}', [TecnicoController::class, 'destroy'])->n
 
 // Ruta para procesar el archivo Excel y descargar el ZIP con las firmas
 Route::post('/reportes/exportar-firmas', [ReporteOrdenesFirmadasController::class, 'generarExpedientePdf'])->name('reportes.exportarFirmas');
+Route::get('/reportes/verificar-estado', [ReporteOrdenesFirmadasController::class, 'verificarEstadoReporte'])->name('reportes.verificar-estado');
 
 Route::get('/expedientetecnico/descargar-formato-csv', [TecnicoController::class, 'descargarMasivaFormeta'])
     ->name('expedientetecnico.MasivodescargarFormeta');    
@@ -691,6 +692,10 @@ Route::get('/expedientetecnico/descargar-formato-csv', [TecnicoController::class
 Route::post('/expedientetecnico/MASIVOimportar', [TecnicoController::class, 'importarExpedientes'])
     ->name('expedientetecnico.importar');
     
+Route::get('/reportes/descargar/{archivo}', [ReporteOrdenesFirmadasController::class, 'descargar'])
+    ->where('archivo', '.*')
+    ->name('reportes.descargar');
+
 
 Route::get('/verbtecnico/{usbucket}/ver-bucket',[TecnicoController::class,'bucket'])->name('tecnico.bucket');
 Route::get('/buckettecnicos',[TecnicoController::class,'bucketlista'])->name('tecnico.buckettecnico');
@@ -843,28 +848,29 @@ Route::post('/panel/reporte-cache', function (Request $request) {
 })->name('panel.reporteCache');
 
 Route::post('/tecnico/sincronizar-cache-pendiente', function (Request $request) {
+    if (!Auth::check()) {
+        return response()->json(['ok' => false, 'message' => 'Sesión expirada'], 401);
+    }
+
     $ordenCompleta = $request->input('orden');
     $fkExpediente  = $request->input('fkExpediente');
     $items         = $request->input('items', []);
+    $tecnologia    = $request->input('tecnologia');
+    $manoObra      = $request->input('mano_obra');
     $fkTienda      = session('user_fkTienda');
 
-    preg_match('/^(\d{8})/', $ordenCompleta, $matches);
-    $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $ordenCompleta), 0, 8);
+    preg_match('/^(\d{8})/', (string) $ordenCompleta, $matches);
+    $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', (string) $ordenCompleta), 0, 8);
 
     if (empty($orden8)) {
         return response()->json(['ok' => false], 400);
     }
 
-    // Si el técnico dejó la lista en 0 ítems, borramos la orden de pendientes
-    if (empty($items)) {
-        CacheOrdenPendiente::where('orden_8', $orden8)
-            ->where('fkTienda', $fkTienda)
-            ->delete();
-
-        return response()->json(['ok' => true, 'accion' => 'eliminado']);
+    // Si no hay ni materiales ni combos seleccionados, no creamos registros vacíos innecesarios
+    if (empty($items) && empty($tecnologia) && empty($manoObra)) {
+        return response()->json(['ok' => true, 'accion' => 'sin_cambios']);
     }
 
-    // Buscar el CENTRO del expediente o del técnico
     $centro = DB::table('movimientomateriales')
         ->where('fkExpediente', $fkExpediente)
         ->whereNotNull('CENTRO')
@@ -881,7 +887,9 @@ Route::post('/tecnico/sincronizar-cache-pendiente', function (Request $request) 
             'fkExpediente' => $fkExpediente,
             'centro'       => $centro,
             'fkTecnico'    => Auth::id(),
-            'items_json'   => $items,
+            'tecnologia'   => $tecnologia,
+            'mano_obra'    => $manoObra,
+            'items_json'   => is_array($items) ? $items : [],
         ]
     );
 

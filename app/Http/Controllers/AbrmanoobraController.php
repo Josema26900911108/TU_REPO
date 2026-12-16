@@ -334,27 +334,37 @@ $idnodopadre=$request->new_parent_id;
 
     function get_node_data($parent_category_id)
     {
-        // Obtenemos las Arbmanoobra contables que tienen como padre el ID dado
         $result = DB::table('arbolmanoobra')
-            ->where('padre_id', $parent_category_id) // Buscamos por padre_id
-            ->where('fkTienda',session('user_fkTienda'))
+            ->where('padre_id', $parent_category_id)
+            ->where('fkTienda', session('user_fkTienda'))
             ->get();
 
-        $output = []; // Inicializamos el arreglo de salida
+        $output = [];
 
-        // Iteramos sobre los resultados y construimos el árbol de nodos
         foreach ($result as $row) {
+            $tipo = strtoupper(trim($row->Tipo_servicio ?? ''));
+
+            if ($tipo === 'MO') {
+                $iconoBadge = ' <span class="badge badge-warning text-dark ml-2" style="font-size: 11px;" title="Mano de Obra"><i class="fa fa-wrench mr-1"></i>MO</span>';
+            } elseif ($tipo === 'MA') {
+                $iconoBadge = ' <span class="badge badge-info ml-2" style="font-size: 11px;" title="Material"><i class="fa fa-cube mr-1"></i>MA</span>';
+            } else {
+                $iconoBadge = ' <span class="badge badge-secondary ml-2" style="font-size: 11px;" title="Sin clasificar"><i class="fa fa-question-circle mr-1"></i>S/D</span>';
+            }
+
             $sub_array = [];
-            $sub_array['nodeId'] = $row->id; // Usamos nodeId para cada nodo
-            $sub_array['Cid'] = $row->id; // Usamos nodeId para cada nodo
-            $sub_array['padre_id'] = $row->padre_id; // Usamos nodeId para cada nodo
-            $sub_array['cuenta_id'] = $row->SKU; // Usamos nodeId para cada nodo
-            $sub_array['text'] = $row->SKU."-".$row->nombre; // Mostrar el nombre de la cuenta
-            $sub_array['nombre'] = $row->nombre; // Mostrar el nombre de la cuenta
-            $sub_array['ts_edit'] = $row->Tipo_orden; // Mostrar el nombre de la cuenta
-            $sub_array['af_edit'] = $row->aplicafotografia; // Mostrar el nombre de la cuenta
-            $sub_array['nodes'] = $this->get_node_data($row->id); // Recursión para obtener los hijos
-            $output[] = $sub_array; // Agregar al array de salida
+            $sub_array['nodeId'] = $row->id;
+            $sub_array['Cid'] = $row->id;
+            $sub_array['padre_id'] = $row->padre_id;
+            $sub_array['cuenta_id'] = $row->SKU;
+            $sub_array['text'] = $row->SKU . "-" . $row->nombre . $iconoBadge;
+            $sub_array['nombre'] = $row->nombre;
+            $sub_array['ts_edit'] = $row->Tipo_servicio;
+            $sub_array['to_edit'] = $row->Tipo_orden;
+            $sub_array['af_edit'] = $row->aplicafotografia;
+            $sub_array['obs_edit'] = $row->obs;
+            $sub_array['nodes'] = $this->get_node_data($row->id);
+            $output[] = $sub_array;
         }
 
         return $output;
@@ -452,25 +462,20 @@ public function add(Request $request)
     // Retornar una respuesta
     return response()->json(['success' => 'Cuenta agregada exitosamente.']);
 }
-public function update(Request $request, Arbmanoobra $cuentaContable)
+    public function update(Request $request, Arbmanoobra $cuentaContable)
     {
         try {
-            $fkTienda = session('user_fkTienda');
+            $request->validate([
+                'nombre_edit' => 'required',
+                'cuenta_id_edit' => 'required'
+            ], [
+                'nombre_edit.required' => 'El nombre es obligatorio.',
+                'cuenta_id_edit.required' => 'El SKU es obligatorio.'
+            ]);
 
-$request->validate([
-    'nombre_edit' => 'required',
-    'cuenta_id_edit' => 'required'
-], [
-    'nombre_edit.required' => 'El nombre es obligatorio.',
-    'cuenta_id_edit.required' => 'El SKU es obligatorio.'
-]);
+            DB::beginTransaction();
 
-
-
-
-                DB::beginTransaction();
-
-                Arbmanoobra::where('id', $request->id_edit)
+            Arbmanoobra::where('id', $request->id_edit)
                 ->update([
                     'nombre' => $request->nombre_edit,
                     'SKU' => $request->cuenta_id_edit,
@@ -480,14 +485,22 @@ $request->validate([
                     'obs' => $request->obs_edit ?? ''
                 ]);
 
-
             DB::commit();
-        } catch (Exception $e) {
-            dd($e);
-            DB::rollBack();
-        }
 
-        return redirect()->route('permiso.index')->with('success', 'permiso editado');
+            // Devolver JSON limpio para que AJAX recargue el árbol y vuelva al ítem seleccionado
+            return response()->json([
+                'success' => true,
+                'message' => 'Cuenta actualizada correctamente.'
+            ]);
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json([
+                'success' => false,
+                'message' => 'Error al actualizar: ' . $e->getMessage()
+            ], 500);
+        }
     }
+
 
 }

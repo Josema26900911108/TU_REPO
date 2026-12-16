@@ -891,650 +891,362 @@ private function generarExcelOmitidasMasiva(array $ordenesExcel, $expedientesRaw
     
     return $excelTemporalPath;
 }
-    public function extraccionMasiva(Request $request)
+public function extraccionMasiva(Request $request, \App\Services\ExpedienteTecnologiaService $service)
 {
-    // 1. Validar la existencia del archivo cargado
+    set_time_limit(0);
+    ini_set('memory_limit', '1024M');
+    DB::connection()->disableQueryLog();
+
     if (!$request->hasFile('excel_ordenes')) {
         return back()->with('error', 'No se recibió ningún archivo en el servidor.');
     }
 
-    $file = $request->file('excel_ordenes');
-    $path = $file->getRealPath();
-    $ordenesRaw = [];
-    
     try {
-        $spreadsheet = IOFactory::load($path);
-        $worksheet = $spreadsheet->getActiveSheet();
-        $highestRow = $worksheet->getHighestRow();
+        $spreadsheetIn = IOFactory::load($request->file('excel_ordenes')->getRealPath());
+        $sheetIn = $spreadsheetIn->getActiveSheet();
+        $ordenesRaw = [];
 
-        for ($row = 2; $row <= $highestRow; $row++) {
-            $valorCelda = $worksheet->getCell('A' . $row)->getCalculatedValue();
-            $valorCelda = trim(preg_replace('/[\s\x{00a0}]+/u', ' ', $valorCelda));
-
-            if ($valorCelda !== '' && !is_null($valorCelda)) {
-                $ordenesRaw[] = (string)$valorCelda;
+        for ($row = 2; $row <= $sheetIn->getHighestRow(); $row++) {
+            $val = trim(preg_replace('/[\s\x{00a0}]+/u', ' ', (string)$sheetIn->getCell('A' . $row)->getCalculatedValue()));
+            if ($val !== '') {
+                $ordenesRaw[] = $val;
             }
         }
+        $spreadsheetIn->disconnectWorksheets();
+        unset($spreadsheetIn, $sheetIn);
     } catch (\Exception $e) {
-        return back()->with('error', 'Error al leer el formato del archivo Excel: ' . $e->getMessage());
+        return back()->with('error', 'Error al leer el archivo Excel: ' . $e->getMessage());
     }
 
-    // 3. Consultar Base de Datos filtrando por tienda
-    $tiendaId = session('user_fkTienda');
-    
-    $registrosPagos = DB::table('pagotecnico')
-        ->where('fkTienda', $tiendaId) // 🆕 FILTRO AGREGADO
-        ->whereIn('Orden', $ordenesRaw)
-        ->get();
-    
-    if ($registrosPagos->isEmpty()) {
-        return back()->with('error', 'Ninguna de las órdenes ingresadas en tu archivo existe en la tabla pagotecnico para esta tienda.');
-    }
-
-    $ordenesEncontradas = $registrosPagos->pluck('Orden')->unique()->toArray();
-
-    // 1. Procesamiento y limpieza del lote de órdenes recibidas
-    $ordenes = array_values(array_unique($ordenesEncontradas));
+    $ordenes = array_values(array_unique($ordenesRaw));
     if (empty($ordenes)) {
         return back()->with('error', 'El archivo Excel no contiene órdenes legibles.');
     }
 
-    // 2. Extraer el logotipo guardado en Base64 de la tienda
-    $tienda = DB::table('tienda')->where('idTienda', $tiendaId)->first();
-    $logoBase64Completo = null;
-    if ($tienda && !empty($tienda->logo)) {
-        $logoBase64Completo = 'data:image/png;base64,' . trim($tienda->logo);
+    $tiendaId = (int)session('user_fkTienda');
+    $tecnologias = $service->procesarPorTecnologia($ordenes, $tiendaId);
+
+    if (empty($tecnologias)) {
+        return back()->with('error', 'No se encontraron datos de mano de obra ni materiales para las órdenes ingresadas.');
     }
 
-    // 3. Extraer expedientes únicos aplicando DISTINCT
-    $expedientesRaw = DB::table('expedientetecnico as ex')
-        ->leftJoin('tecnico as t', 'ex.fkTecnico', '=', 't.id')
-        ->leftJoin('users as u', 't.nombre', '=', 'u.name')
-        ->whereIn(DB::raw("SUBSTRING(REGEXP_REPLACE(ex.Orden, '[^0-9]', ''), 1, 8)"), $ordenes)
-        ->where('ex.fkTienda', $tiendaId)
-        ->select([
-            'ex.id',  
-            DB::raw("SUBSTRING(REGEXP_REPLACE(ex.Orden, '[^0-9]', ''), 1, 8) as Orden"), 
-            'ex.virtual', 'ex.Tipo_orden', 'ex.Tipo_servicio',
-            'ex.NOMBRECLIENTE', 'ex.DIRECCION', 'ex.FECHAINSTALACION', 'ex.OBS',
-            'ex.firma_cliente', 'ex.SIGLASCENTRAL', 'ex.AREA',
-            't.nombre as tecnico_nombre', 't.codigo as tecnico_codigo',
-            'u.firma as firma_usuario'
-        ])
-        ->distinct() 
-        ->get();
-
-    if ($expedientesRaw->isEmpty()) {
-        return back()->with('error', 'No se encontraron expedientes válidos.');
-    }
-
-    $expedientesIds = $expedientesRaw->pluck('id')->toArray();
-    $nombreBucket = 'sistema-pv-imagenes-tienda';
-
-    /* ===================================================================== */
-    /* 🚀 PASO A: SUBCONSULTA REINGENIERIZADA PARA EL RASTREO DE TECNOLOGÍA   */
-    /* ===================================================================== */
-    $subqueryTecnologia = DB::table('movimientomateriales as mm_t')
-        ->join('expedientetecnico as ex_t', 'ex_t.id', '=', 'mm_t.fkExpediente')
-        ->where('mm_t.fkTienda', $tiendaId) // 🆕 FILTRO AGREGADO
-        ->leftJoin('arbolmaterial as am_base', function($join) {
-            $join->on('mm_t.fkTecnologiaarbol', '=', 'am_base.id')
-                 ->orOn('mm_t.SKU', '=', 'am_base.SKU');
-        })
-        ->leftJoin('arbolmaterial as am1', 'am_base.padre_id', '=', 'am1.id')
-        ->leftJoin('arbolmaterial as am2', 'am1.padre_id', '=', 'am2.id')
-        ->leftJoin('arbolmaterial as am3', 'am2.padre_id', '=', 'am3.id')
-        ->select([
-            DB::raw("SUBSTRING(REGEXP_REPLACE(ex_t.Orden, '[^0-9]', ''), 1, 8) as orden_limpia"),
-            DB::raw("COALESCE(
-                MAX(CASE WHEN am3.padre_id IS NULL OR am3.padre_id = 0 THEN am3.nombre END),
-                MAX(CASE WHEN am2.padre_id IS NULL OR am2.padre_id = 0 THEN am2.nombre END),
-                MAX(CASE WHEN am1.padre_id IS NULL OR am1.padre_id = 0 THEN am1.nombre END),
-                MAX(am_base.nombre),
-                'OTRAS_TECNOLOGIAS'
-            ) as tecnologia_real")
-        ])
-        ->groupBy(DB::raw("SUBSTRING(REGEXP_REPLACE(ex_t.Orden, '[^0-9]', ''), 1, 8)"));
-
-
-    /* ===================================================================== */
-    /* 🚀 PASO B: RAMA 1 - MATERIALES FÍSICOS DESBLOQUEADOS (LEFT JOINS)      */
-    /* ===================================================================== */
-    $queryMateriales = DB::table('movimientomateriales as mm')
-        ->leftJoin('expedientetecnico as ex', 'ex.id', '=', 'mm.fkExpediente')
-        ->leftJoin('tecnico as t', 'mm.fkTecnico', '=', 't.id')
-        ->leftJoin('MaterialManoObra as mamo', function ($join) use ($tiendaId) {
-            $join->on('mm.SKU', '=', 'mamo.SKU')
-                 ->where(function ($query) use ($tiendaId) {
-                     $query->whereColumn('mamo.centrocostoespecifico', '=', 't.codigo') 
-                           ->orWhere('mamo.centrocostoespecifico', '=', $tiendaId)    
-                           ->orWhereNull('mamo.centrocostoespecifico')               
-                           ->orWhere('mamo.centrocostoespecifico', '=', '');         
-                 });
-        })
-        ->leftJoinSub($subqueryTecnologia, 't_ord', function ($join) {
-            $join->on('t_ord.orden_limpia', '=', DB::raw("SUBSTRING(REGEXP_REPLACE(ex.Orden, '[^0-9]', ''), 1, 8)"));
-        })
-        ->where('mm.fkTienda', $tiendaId)
-        ->where('mamo.CATEGORIA', '!=', 'MANO DE OBRA')
-        ->whereIn(DB::raw("SUBSTRING(REGEXP_REPLACE(ex.Orden, '[^0-9]', ''), 1, 8)"), $ordenes)
-        ->select([
-            DB::raw("COALESCE(MAX(CASE WHEN ex.firma_cliente IS NOT NULL THEN ex.id END), MAX(ex.id)) as expediente_id"),
-            DB::raw("SUBSTRING(REGEXP_REPLACE(ex.Orden, '[^0-9]', ''), 1, 8) as orden_tecnica"),
-            DB::raw("MAX(ex.virtual) as virtual"),
-            DB::raw("MAX(ex.Status) as expediente_status"),
-            DB::raw("MAX(ex.Tipo_servicio) as Tipo_servicio"),
-            DB::raw("MAX(ex.Tipo_orden) as Tipo_orden"),
-            DB::raw("MAX(ex.NOMBRECLIENTE) as NOMBRECLIENTE"),
-            DB::raw("MAX(ex.DIRECCION) as DIRECCION"),
-            DB::raw("MAX(ex.OBS) as expediente_obs"),
-            DB::raw("MAX(ex.SIGLASCENTRAL) as SIGLASCENTRAL"),
-            DB::raw("MAX(ex.AREA) as AREA"),
-            DB::raw("MAX(ex.FECHAINSTALACION) as FECHAINSTALACION"),
-            DB::raw("IFNULL(t_ord.tecnologia_real, 'OTRAS_TECNOLOGIAS') as Tecnologia"),
-            DB::raw("MAX(mm.ESTATUS) as movimiento_estatus"),
-            'mm.SKU',
-            DB::raw("MIN(mamo.Descripcion) as Descripcion"),
-            'mamo.TIPO',
-            'mamo.CATEGORIA',
-            DB::raw("MAX(mm.id) as movimiento_id"), 
-            'mm.serie',
-            DB::raw("MAX(t.nombre) as tecnico_nombre"), 
-            DB::raw("MAX(t.codigo) as tecnico_codigo"), 
-            DB::raw('SUM(mm.cantidad) as cantidad'),
-            DB::raw("CAST(MAX(mamo.CATEGORIACOBRO) AS DECIMAL(10,2)) as COSTO"),
-            DB::raw("(SUM(mm.cantidad) * MAX(mamo.CATEGORIACOBRO)) as Subtotal")
-        ])
-        ->groupBy([
-            'mm.SKU', 'mm.serie', 'mamo.TIPO', 'mamo.CATEGORIA', 
-            DB::raw("SUBSTRING(REGEXP_REPLACE(ex.Orden, '[^0-9]', ''), 1, 8)"), 
-            't_ord.tecnologia_real'
-        ]);
-
-
-    /* ===================================================================== */
-    /* 🚀 PASO C: RAMA 2 - MANO DE OBRA EXTENDIDA (S Y C)                    */
-    /* ===================================================================== */
-    $queryManoObra = DB::table('pagotecnico as pt')
-        ->join('MaterialManoObra as mamo', 'pt.SKU', '=', 'mamo.SKU')
-        ->leftJoin('expedientetecnico as ex', function($join) {
-            $join->on(DB::raw("SUBSTRING(REGEXP_REPLACE(ex.Orden, '[^0-9]', ''), 1, 8)"), '=', DB::raw("SUBSTRING(REGEXP_REPLACE(pt.Orden, '[^0-9]', ''), 1, 8)"));
-        })
-        ->leftJoin('tecnico as t_pt', 'pt.fkTecnico', '=', 't_pt.id')
-        ->leftJoinSub($subqueryTecnologia, 't_ord', function ($join) {
-            $join->on('t_ord.orden_limpia', '=', DB::raw("SUBSTRING(REGEXP_REPLACE(pt.Orden, '[^0-9]', ''), 1, 8)"));
-        })
-        ->leftJoin('arbolmaterial as am_pt_base', 'pt.SKU', '=', 'am_pt_base.SKU')
-        ->leftJoin('arbolmaterial as am_pt1', 'am_pt_base.padre_id', '=', 'am_pt1.id')
-        ->leftJoin('arbolmaterial as am_pt2', 'am_pt1.padre_id', '=', 'am_pt2.id')
-        ->leftJoin('arbolmaterial as am_pt3', 'am_pt2.padre_id', '=', 'am_pt3.id')
-        ->where('pt.fkTienda', $tiendaId) 
-        ->whereIn('pt.Status', ['S', 'C']) 
-        ->whereIn(DB::raw("SUBSTRING(REGEXP_REPLACE(pt.Orden, '[^0-9]', ''), 1, 8)"), $ordenes)
-        ->select([
-            DB::raw("COALESCE(MAX(CASE WHEN ex.firma_cliente IS NOT NULL THEN ex.id END), MAX(ex.id)) as expediente_id"),
-            DB::raw("SUBSTRING(REGEXP_REPLACE(pt.Orden, '[^0-9]', ''), 1, 8) as orden_tecnica"),
-            DB::raw("MAX(ex.virtual) as virtual"),
-            DB::raw("MAX(ex.Status) as expediente_status"),
-            DB::raw("MAX(ex.Tipo_servicio) as Tipo_servicio"),
-            DB::raw("MAX(ex.Tipo_orden) as Tipo_orden"),
-            DB::raw("MAX(ex.NOMBRECLIENTE) as NOMBRECLIENTE"),
-            DB::raw("MAX(ex.DIRECCION) as DIRECCION"),
-            DB::raw("MAX(ex.OBS) as expediente_obs"),
-            DB::raw("MAX(ex.SIGLASCENTRAL) as SIGLASCENTRAL"),
-            DB::raw("MAX(ex.AREA) as AREA"),
-            DB::raw("MAX(ex.FECHAINSTALACION) as FECHAINSTALACION"),
-            
-            DB::raw("CASE 
-                WHEN COALESCE(
-                    MAX(CASE WHEN am_pt3.padre_id IS NULL OR am_pt3.padre_id = 0 THEN am_pt3.nombre END),
-                    MAX(CASE WHEN am_pt2.padre_id IS NULL OR am_pt2.padre_id = 0 THEN am_pt2.nombre END),
-                    MAX(CASE WHEN am_pt1.padre_id IS NULL OR am_pt1.padre_id = 0 THEN am_pt1.nombre END),
-                    MAX(am_pt_base.nombre)
-                ) IS NOT NULL THEN 
-                    COALESCE(
-                        MAX(CASE WHEN am_pt3.padre_id IS NULL OR am_pt3.padre_id = 0 THEN am_pt3.nombre END),
-                        MAX(CASE WHEN am_pt2.padre_id IS NULL OR am_pt2.padre_id = 0 THEN am_pt2.nombre END),
-                        MAX(CASE WHEN am_pt1.padre_id IS NULL OR am_pt1.padre_id = 0 THEN am_pt1.nombre END),
-                        MAX(am_pt_base.nombre)
-                    )
-                WHEN t_ord.tecnologia_real IS NOT NULL AND t_ord.tecnologia_real != 'OTRAS_TECNOLOGIAS' THEN t_ord.tecnologia_real
-                WHEN UPPER(MIN(mamo.Descripcion)) LIKE '%GPON%' OR UPPER(MIN(mamo.Descripcion)) LIKE '%FIBRA%' THEN 'GPON'
-                WHEN UPPER(MIN(mamo.Descripcion)) LIKE '%WTT%' OR UPPER(MIN(mamo.Descripcion)) LIKE '%CPE%' THEN 'WTTx'
-                WHEN UPPER(MIN(mamo.Descripcion)) LIKE '%DTH%' THEN 'DTH'
-                WHEN UPPER(MIN(mamo.Descripcion)) LIKE '%XDSL%' OR UPPER(MIN(mamo.Descripcion)) LIKE '%ADSL%' OR UPPER(MIN(mamo.Descripcion)) LIKE '%VDSL%' THEN '01-xDSL'
-                WHEN UPPER(MIN(mamo.Descripcion)) LIKE '%HFC%' OR UPPER(MIN(mamo.Descripcion)) LIKE '%COAXIAL%' THEN 'HFC'
-                ELSE '01-xDSL' 
-            END as Tecnologia"),
-            
-            DB::raw("'A' as movimiento_estatus"),
-            'pt.SKU',
-            DB::raw("MIN(mamo.Descripcion) as Descripcion"),
-            'mamo.TIPO',
-            'mamo.CATEGORIA', 
-            DB::raw("CONCAT('PAGO_', pt.id) as movimiento_id"), 
-            DB::raw("NULL as serie"),
-            DB::raw("MAX(t_pt.nombre) as tecnico_nombre"), 
-            DB::raw("MAX(t_pt.codigo) as tecnico_codigo"), 
-            'pt.Cantidad as cantidad',
-            DB::raw("CAST(mamo.CATEGORIACOBRO AS DECIMAL(10,2)) as COSTO"),
-            DB::raw("(pt.Cantidad * mamo.CATEGORIACOBRO) as Subtotal")
-        ])
-        ->groupBy([
-            'pt.SKU', 
-            'pt.id', 
-            'pt.Cantidad', 
-            'mamo.CATEGORIACOBRO', 
-            'mamo.TIPO', 
-            'mamo.CATEGORIA', 
-            DB::raw("SUBSTRING(REGEXP_REPLACE(pt.Orden, '[^0-9]', ''), 1, 8)"), 
-            't_ord.tecnologia_real'
-        ]);
-
-    // 🆕 CÁLCULO DEFINITIVO CON LA MISMA LÓGICA DE TU SQL
-    $rangoFechas = DB::table('expedientetecnico')
-        ->where('fkTienda', $tiendaId)
-        // Usamos $ordenes (que son las que vienen del Excel limpias)
-        // Si tu Excel trae las órdenes con letras, el REGEXP las limpia igual que en tu SQL
-        ->whereIn(DB::raw("SUBSTRING(REGEXP_REPLACE(Orden, '[^0-9]', ''), 1, 8)"), $ordenes)
-        ->selectRaw('
-            DATE(MIN(COALESCE(FECHAINSTALACION, created_at))) as fecha_min, 
-            DATE(MAX(COALESCE(FECHAINSTALACION, created_at))) as fecha_max
-        ')
-        ->first();
-
-    // Si la consulta devuelve resultados, los formateamos
-    $fechaInicioReal = $rangoFechas && $rangoFechas->fecha_min 
-        ? Carbon::parse($rangoFechas->fecha_min)->format('d/m/Y') 
-        : 'No especificada';
-        
-    $fechaFinReal = $rangoFechas && $rangoFechas->fecha_max 
-        ? Carbon::parse($rangoFechas->fecha_max)->format('d/m/Y') 
-        : 'No especificada';
-    /* ===================================================================== */
-    /* 🚀 PASO D: UNION ALL COMPILACIÓN FINAl                                */
-    /* ===================================================================== */
-    $movimientosRaw = $queryMateriales->unionAll($queryManoObra)->get();
-
-    $movimientos = $movimientosRaw->unique(function ($item) {
-        return $item->movimiento_id . '-' . $item->Tecnologia;
-    });
- 
-    // 🆕 FILTRO AGREGADO A FOTOGRAFÍAS
-    $fotografias = DB::table('expedientefotograficotecnico')
-        ->where('fkTienda', $tiendaId) 
-        ->whereIn(DB::raw('SUBSTRING(Orden, 1, 8)'), $ordenesEncontradas)
-        ->get();
-
-    $movimientosPorTecnologia = $movimientos->groupBy('Tecnologia');
-
-    $zipFileName = 'Extraccion_Pivot_Tecnologias_' . date('Ymd_His') . '.zip';
-    $zipPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . $zipFileName; 
-    $zip = new ZipArchive;
+    $zipFileName = 'Extraccion_Tecnologias_' . date('Ymd_His') . '.zip';
+    $zipPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . $zipFileName;
+    $zip = new ZipArchive();
 
     if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-        return back()->with('error', 'No se pudo inicializar la librería de compresión ZipArchive.');
+        return back()->with('error', 'No se pudo inicializar ZipArchive.');
     }
 
-    $columnasBaseGenerales = [
-        'No', 'Orden', 'virtual', 'Status', 'Tipo_servicio', 'Tipo_orden', 
-        'NOMBRECLIENTE', 'DIRECCION', 'OBS', 'SIGLASCENTRAL', 'AREA', 'FECHAINSTALACION', 'TECNICO'
-    ];
+    // 1.A Libro Excel consolidado (Resumen MO + Resumen Materiales + Hoja por Tecnología)
+    $spreadsheet = new Spreadsheet();
 
-    foreach ($movimientosPorTecnologia as $nombreTecnologia => $registrosTecnologia) {
-        
-        $nombreTecnologiaLimpia = empty($nombreTecnologia) || trim($nombreTecnologia) === '' ? 'OTRAS_TECNOLOGIAS' : $nombreTecnologia;
-        
-        if (str_contains(mb_strtoupper($nombreTecnologiaLimpia), 'DTH')) {
-            $nombreTecnologiaLimpia = 'DTH';
-        } elseif (str_contains(mb_strtoupper($nombreTecnologiaLimpia), 'WTT')) {
-            $nombreTecnologiaLimpia = 'WTTx';
+    $sheetMO = $spreadsheet->getActiveSheet();
+    $sheetMO->setTitle('Resumen Mano de Obra');
+    $sheetMO->fromArray(['Tecnología', 'SKU', 'Descripción', 'Cantidad', 'Costo', 'Subtotal'], null, 'A1');
+    $sheetMO->getStyle('A1:F1')->getFont()->setBold(true);
+    $filaMO = 2;
+
+    $sheetMat = $spreadsheet->createSheet();
+    $sheetMat->setTitle('Resumen Materiales');
+    $sheetMat->fromArray(['Tecnología', 'SKU', 'Descripción', 'Cantidad', 'Costo', 'Subtotal'], null, 'A1');
+    $sheetMat->getStyle('A1:F1')->getFont()->setBold(true);
+    $filaMat = 2;
+
+    foreach ($tecnologias as $tecNombre => $dataTec) {
+        foreach ($dataTec['resumen_mo'] as $item) {
+            $sheetMO->fromArray([
+                $tecNombre, $item['sku'], $item['descripcion'],
+                $item['cantidad'], round($item['costo'], 2), round($item['subtotal'], 2)
+            ], null, 'A' . $filaMO++);
         }
 
-        $nombreTecnologiaLimpio = str_replace(['/', '\\', '?', '*', ':', '[', ']'], '_', $nombreTecnologiaLimpia);
-        
-        $spreadsheet = new Spreadsheet();
-        
-        // --- CONFIGURACIÓN HOJA 1: MANO DE OBRA ---
-        $sheetMO = $spreadsheet->getActiveSheet();
-        $sheetMO->setTitle('Mano de Obra');
-        
-        $pagosAgrupadosPorOrden = collect($registrosPagos)->groupBy('orden_corta');
-        $nuevosRegistrosVirtuales = collect();
-        $movimientosPorOrdenLocal = $registrosTecnologia->groupBy('orden_tecnica');
-
-        foreach ($movimientosPorOrdenLocal as $ordenCorta => $movimientosDeEstaOrden) {
-            $tieneManoObraEnMovimientos = $movimientosDeEstaOrden->where('CATEGORIA', 'MANO DE OBRA')->isNotEmpty();
-
-            if (!$tieneManoObraEnMovimientos && $pagosAgrupadosPorOrden->has($ordenCorta)) {
-                $primerMovimiento = $movimientosDeEstaOrden->first();
-                $listaDePagos = $pagosAgrupadosPorOrden->get($ordenCorta);
-
-                foreach ($listaDePagos as $pago) {
-                    if (!empty($pago->Descripcion)) {
-                        $clonMO = clone $primerMovimiento;
-                        $clonMO->CATEGORIA = 'MANO DE OBRA';
-                        $clonMO->SKU = $pago->SKU ?? 'S_SKU';
-                        $clonMO->Descripcion = trim($pago->Descripcion);
-                        $clonMO->cantidad = floatval($pago->Cantidad ?? 1.00);
-                        $clonMO->COSTO = floatval($pago->COSTOPAGO ?? 0.00);
-                        
-                        $nuevosRegistrosVirtuales->push($clonMO);
-                    }
-                }
-            }
+        foreach ($dataTec['resumen_mat'] as $item) {
+            $sheetMat->fromArray([
+                $tecNombre, $item['sku'], $item['descripcion'],
+                $item['cantidad'], round($item['costo'], 2), round($item['subtotal'], 2)
+            ], null, 'A' . $filaMat++);
         }
 
-        $registrosTecnologiaUnificados = $registrosTecnologia->concat($nuevosRegistrosVirtuales);
+        // Hoja individual por Tecnología (Orden, SKU, Descripción, Cantidad, Costo, Subtotal)
+        $tituloHoja = substr(preg_replace('/[\\\\\/\?\*\[\]\:]/', '', $tecNombre), 0, 31) ?: 'TECNOLOGIA';
+        $sheetTec = $spreadsheet->createSheet();
+        $sheetTec->setTitle($tituloHoja);
+        $sheetTec->fromArray(['Orden', 'SKU', 'Descripción', 'Cantidad', 'Costo', 'Subtotal'], null, 'A1');
+        $sheetTec->getStyle('A1:F1')->getFont()->setBold(true);
 
-        $descripcionesMOUnicas = $registrosTecnologiaUnificados
-            ->where('CATEGORIA', 'MANO DE OBRA') 
-            ->pluck('Descripcion')
-            ->filter() 
-            ->unique()
-            ->toArray();
-        
-        $cabeceraMOCompleta = array_merge($columnasBaseGenerales, $descripcionesMOUnicas);
-        $sheetMO->fromArray($cabeceraMOCompleta, NULL, 'A1');
-        
-        $sheetMO->getStyle('A1:' . $sheetMO->getHighestColumn() . '1')->getFont()->setBold(true);
-        $sheetMO->getStyle('A1:' . $sheetMO->getHighestColumn() . '1')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('D0E1F9');
-        
-        $expedientesMO = $registrosTecnologiaUnificados->groupBy('orden_tecnica');
-        $filaMO = 2;
-        
-        foreach ($expedientesMO as $orden => $detallesOrden) {
-            $primerItem = $detallesOrden->first();
-            $tieneManoObra = $detallesOrden->where('CATEGORIA', 'MANO DE OBRA')->isNotEmpty();
-            
-            $observaciones = $primerItem->expediente_obs;
-            if (!$tieneManoObra) {
-                $observaciones = empty($observaciones) 
-                    ? 'SIN ESPECIFICAR MANO DE OBRA' 
-                    : trim($observaciones . ' | SIN ESPECIFICAR MANO DE OBRA');
-            }
-
-            $datosFilaMO = [
-                $filaMO - 1,
-                $primerItem->orden_tecnica,
-                $primerItem->virtual,
-                $primerItem->expediente_status,
-                $primerItem->Tipo_servicio,
-                $primerItem->Tipo_orden,
-                $primerItem->NOMBRECLIENTE,
-                $primerItem->DIRECCION,
-                $observaciones,
-                $primerItem->SIGLASCENTRAL,
-                $primerItem->AREA,
-                $primerItem->FECHAINSTALACION,
-                $primerItem->tecnico_nombre
-            ];
-            
-            foreach ($descripcionesMOUnicas as $moColumna) {
-                $matchConcepto = $detallesOrden
-                    ->where('CATEGORIA', 'MANO DE OBRA')
-                    ->where('Descripcion', $moColumna)
-                    ->first();
-                
-                $datosFilaMO[] = $matchConcepto ? $matchConcepto->cantidad : 0;
-            }
-            
-            if (empty($descripcionesMOUnicas) && !$tieneManoObra) {
-                $datosFilaMO[] = 'SIN ESPECIFICAR MANO DE OBRA';
-            }
-
-            $sheetMO->fromArray($datosFilaMO, NULL, 'A' . $filaMO);
-            $filaMO++;
+        $filaTec = 2;
+        foreach ($dataTec['detalle_items'] as $det) {
+            $sheetTec->fromArray([
+                $det['orden'],
+                $det['sku'],
+                $det['descripcion'],
+                $det['cantidad'],
+                round($det['costo'], 2),
+                round($det['subtotal'], 2)
+            ], null, 'A' . $filaTec++);
         }
 
-        foreach (range('A', $sheetMO->getHighestColumn()) as $col) {
-            $sheetMO->getColumnDimension($col)->setAutoSize(true);
+        if ($filaTec > 2) {
+            $sheetTec->getStyle("E2:F" . ($filaTec - 1))->getNumberFormat()->setFormatCode('"Q"#,##0.00');
         }
-
-        // --- CONFIGURACIÓN HOJA 2: MATERIALES ---
-        $sheetMat = $spreadsheet->createSheet();
-        $sheetMat->setTitle('Materiales');
-        
-        $itemsMateriales = $registrosTecnologia->where('CATEGORIA', '!=', 'MANO DE OBRA');
-        $skusMaterialesUnicos = $itemsMateriales->pluck('SKU')->unique()->toArray();
-        
-        $cabeceraMatCompleta = array_merge($columnasBaseGenerales, $skusMaterialesUnicos);
-        $sheetMat->fromArray($cabeceraMatCompleta, NULL, 'A1');
-        
-        $sheetMat->getStyle('A1:' . $sheetMat->getHighestColumn() . '1')->getFont()->setBold(true);
-        $sheetMat->getStyle('A1:' . $sheetMat->getHighestColumn() . '1')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('D1E7DD');
-        
-        $expedientesMat = $itemsMateriales->groupBy('orden_tecnica');
-        $filaMat = 2;
-
-        foreach ($expedientesMat as $orden => $detallesMateriales) {
-            $primerMat = $detallesMateriales->first();
-            
-            $datosBaseOrden = [
-                $primerMat->expediente_id,
-                $primerMat->orden_tecnica,
-                $primerMat->virtual,
-                $primerMat->expediente_status,
-                $primerMat->Tipo_servicio,
-                $primerMat->Tipo_orden,
-                $primerMat->NOMBRECLIENTE,
-                $primerMat->DIRECCION,
-                $primerMat->expediente_obs,
-                $primerMat->SIGLASCENTRAL,
-                $primerMat->AREA,
-                $primerMat->FECHAINSTALACION,
-                $primerMat->tecnico_nombre
-            ];
-
-            $registroSkusSeriados = [];
-            $registroSkusMiscelaneos = [];
-            $maxFilasNecesarias = 1;
-
-            foreach ($skusMaterialesUnicos as $skuColumna) {
-                $movimientosSku = $detallesMateriales->where('SKU', $skuColumna);
-
-                if ($movimientosSku->isEmpty()) {
-                    continue;
-                }
-
-                $seriesValidas = [];
-                foreach ($movimientosSku as $mov) {
-                    $serieLimpia = trim($mov->serie);
-                    $upperSerie = strtoupper($serieLimpia);
-                    
-                    if ($serieLimpia !== '' && $upperSerie !== 'N/A' && $upperSerie !== '0' && !is_null($mov->serie)) {
-                        $seriesValidas[] = $serieLimpia;
-                    }
-                }
-
-                if (!empty($seriesValidas)) {
-                    $registroSkusSeriados[$skuColumna] = $seriesValidas;
-                    $maxFilasNecesarias = max($maxFilasNecesarias, count($seriesValidas));
-                } else {
-                    $registroSkusMiscelaneos[$skuColumna] = $movimientosSku->sum('cantidad');
-                }
-            }
-
-            for ($i = 0; $i < $maxFilasNecesarias; $i++) {
-                $datosFilaMat = $datosBaseOrden;
-
-                foreach ($skusMaterialesUnicos as $skuColumna) {
-                    if (isset($registroSkusSeriados[$skuColumna])) {
-                        $datosFilaMat[] = isset($registroSkusSeriados[$skuColumna][$i]) 
-                            ? $registroSkusSeriados[$skuColumna][$i] 
-                            : 0;
-                    } else if (isset($registroSkusMiscelaneos[$skuColumna])) {
-                        $datosFilaMat[] = ($i === 0) ? $registroSkusMiscelaneos[$skuColumna] : 0;
-                    } else {
-                        $datosFilaMat[] = 0;
-                    }
-                }
-
-                $sheetMat->fromArray($datosFilaMat, NULL, 'A' . $filaMat);
-                $filaMat++;
-            }
-        }
-        
-        foreach (range('A', $sheetMat->getHighestColumn()) as $col) {
-            $sheetMat->getColumnDimension($col)->setAutoSize(true);
-        }
-        
-        // --- CONFIGURACIÓN HOJA 3: RESUMEN DE COBROS ---
-        $sheetResumen = $spreadsheet->createSheet();
-        $sheetResumen->setTitle('Resumen de Cobros');
-        
-        $sheetResumen->setCellValue('B2', 'CUADRO DE COSTOS INSTALACIONES SERVICIOS ' . strtoupper($nombreTecnologiaLimpio));
-        $sheetResumen->setCellValue('B3', 'REGION: OCCIDENTE');
-        $sheetResumen->setCellValue('B4', 'PERIODO DEL ' . $fechaInicioReal . ' AL ' . $fechaFinReal);
-        $sheetResumen->getStyle('B2:B4')->getFont()->setBold(true);
-        
-        $sheetResumen->mergeCells('B6:G6');
-        $sheetResumen->setCellValue('B6', 'REPORTE DE MANO DE OBRA');
-        $sheetResumen->getStyle('B6')->getFont()->setBold(true)->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color(\PhpOffice\PhpSpreadsheet\Style\Color::COLOR_WHITE));
-        $sheetResumen->getStyle('B6')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('FF0000');
-        $sheetResumen->getStyle('B6')->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
-        
-        $cabeceraTablaResumen = ['No', 'DESCRIPCION', 'UNIDAD', 'CANTIDAD REALIZADA', 'PRECIO MANO DE OBRA/UNIDAD', 'TOTAL DE MANO DE OBRA'];
-        $sheetResumen->fromArray($cabeceraTablaResumen, NULL, 'B7');
-        
-        $sheetResumen->getStyle('B7:G7')->getFont()->setBold(true);
-        $sheetResumen->getStyle('B7:G7')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('E0E0E0');
-        $sheetResumen->getStyle('B7:G7')->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-        
-        $resumenCobrosConceptos = $registrosTecnologiaUnificados
-            ->where('CATEGORIA', 'MANO DE OBRA')
-            ->groupBy('Descripcion');
-
-        $filaResumen = 8;
-        $numNo = 1;
-        
-        foreach ($resumenCobrosConceptos as $conceptoTexto => $movimientosConcepto) {
-            $sumaCantidad = $movimientosConcepto->sum('cantidad');
-            $precioUnitario = $movimientosConcepto->first()->COSTO ?? 0;
-            $unidadMedida = $movimientosConcepto->first()->unidadmedida_auditada ?? 'UNIDAD';
-            
-            $sheetResumen->setCellValue('B' . $filaResumen, $numNo);
-            $sheetResumen->setCellValue('C' . $filaResumen, $conceptoTexto);
-            $sheetResumen->setCellValue('D' . $filaResumen, $unidadMedida);
-            
-            $sheetResumen->setCellValue('E' . $filaResumen, $sumaCantidad);
-            $sheetResumen->setCellValue('F' . $filaResumen, $precioUnitario);
-            
-            $sheetResumen->setCellValue('G' . $filaResumen, "=E{$filaResumen}*F{$filaResumen}");
-            
-            $sheetResumen->getStyle("B{$filaResumen}:G{$filaResumen}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-            $sheetResumen->getStyle("F{$filaResumen}:G{$filaResumen}")->getNumberFormat()->setFormatCode('"Q"#,##0.00');
-            
-            $filaResumen++;
-            $numNo++;
-        }
-        
-        $fTotalMO  = $filaResumen + 2;
-        $fTotalMes = $fTotalMO + 2;
-        $fIva      = $fTotalMes + 1;
-        $fConIva   = $fIva + 1;
-        
-        $sheetResumen->mergeCells("E{$fTotalMO}:F{$fTotalMO}");
-        $sheetResumen->setCellValue("E{$fTotalMO}", 'TOTAL MANO DE OBRA');
-        $sheetResumen->setCellValue("G{$fTotalMO}", "=SUM(G8:G" . ($filaResumen - 1) . ")");
-        
-        $sheetResumen->mergeCells("E{$fTotalMes}:F{$fTotalMes}");
-        $sheetResumen->setCellValue("E{$fTotalMes}", 'TOTAL DEL MES');
-        $sheetResumen->setCellValue("G{$fTotalMes}", "=G{$fTotalMO}");
-        
-        $sheetResumen->mergeCells("E{$fIva}:F{$fIva}");
-        $sheetResumen->setCellValue("E{$fIva}", 'IVA 12%');
-        $sheetResumen->setCellValue("G{$fIva}", "=G{$fTotalMes}*0.12");
-        
-        $sheetResumen->mergeCells("E{$fConIva}:F{$fConIva}");
-        $sheetResumen->setCellValue("E{$fConIva}", 'TOTAL CON IVA');
-        $sheetResumen->setCellValue("G{$fConIva}", "=G{$fTotalMes}+G{$fIva}");
-        
-        $filasTotalesFinales = [$fTotalMO, $fTotalMes, $fIva, $fConIva];
-        foreach ($filasTotalesFinales as $f) {
-            $sheetResumen->getStyle("E{$f}:G{$f}")->getFont()->setBold(true);
-            $sheetResumen->getStyle("E{$f}:G{$f}")->getBorders()->getAllBorders()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN);
-            $sheetResumen->getStyle("G{$f}")->getNumberFormat()->setFormatCode('"Q"#,##0.00');
-        }
-        
-        $sheetResumen->getColumnDimension('B')->setWidth(6);
-        $sheetResumen->getColumnDimension('C')->setWidth(50);
-        $sheetResumen->getColumnDimension('D')->setWidth(12);
-        $sheetResumen->getColumnDimension('E')->setWidth(22);
-        $sheetResumen->getColumnDimension('F')->setWidth(26);
-        $sheetResumen->getColumnDimension('G')->setWidth(26);
-
-        $writer = new Xlsx($spreadsheet);
-        $excelTemporalPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'Reporte_' . $nombreTecnologiaLimpio . '.xlsx';
-        $writer->save($excelTemporalPath);
-        
-        $zip->addFile($excelTemporalPath, 'Reporte_Tecnologia_' . $nombreTecnologiaLimpio . '.xlsx');
     }
 
-    // --- SECCIÓN DE EVIDENCIAS FOTOGRÁFICAS ---
+    if ($filaMO > 2) $sheetMO->getStyle("E2:F" . ($filaMO - 1))->getNumberFormat()->setFormatCode('"Q"#,##0.00');
+    if ($filaMat > 2) $sheetMat->getStyle("E2:F" . ($filaMat - 1))->getNumberFormat()->setFormatCode('"Q"#,##0.00');
+
+    $excelTempPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'Reporte_Tecnologias_' . uniqid() . '.xlsx';
+    $writer = new Xlsx($spreadsheet);
+    $writer->save($excelTempPath);
+    $zip->addFile($excelTempPath, 'Reporte_Expedientes_Por_Tecnologia.xlsx');
+
+    $spreadsheet->disconnectWorksheets();
+    unset($spreadsheet, $writer);
+    gc_collect_cycles();
+
+    // 1.B Generar también el Excel dinámico (Pivot) por cada Tecnología
+    $metaPivot = $service->obtenerMetadatosPivot($ordenes, $tiendaId);
+    $archivosPivotTemp = [];
+
+    foreach ($tecnologias as $tecNombre => $dataTec) {
+        $rutaPivot = $this->generarExcelPivotTecnologia($tecNombre, $dataTec, $metaPivot);
+        $nombreLimpioTec = preg_replace('/[^A-Za-z0-9_\-]/', '_', $tecNombre);
+        $zip->addFile($rutaPivot, "Reporte_Pivot_{$nombreLimpioTec}.xlsx");
+        $archivosPivotTemp[] = $rutaPivot;
+    }
+    unset($metaPivot, $tecnologias);
+    gc_collect_cycles();
+
+    // 2. Evidencias fotográficas (usando cursor para no saturar RAM)
+    $ordenes8 = array_map(fn($o) => substr(preg_replace('/[^0-9]/', '', $o), 0, 8), $ordenes);
     $nombreBucket = 'sistema-pv-imagenes-tienda';
     $fotosContador = 0;
 
-    foreach ($fotografias as $foto) {
+    $cursorFotos = DB::table('expedientefotograficotecnico')
+        ->where('fkTienda', $tiendaId)
+        ->whereIn(DB::raw("SUBSTRING(REGEXP_REPLACE(Orden, '[^0-9]', ''), 1, 8)"), $ordenes8)
+        ->select('Orden', 'fotografia')
+        ->cursor();
+
+    foreach ($cursorFotos as $foto) {
         $urlCompleta = $foto->fotografia;
-        $pathBucket = $urlCompleta;
+        $pathBucket = str_contains($urlCompleta, $nombreBucket)
+            ? ltrim(substr($urlCompleta, strpos($urlCompleta, $nombreBucket) + strlen($nombreBucket)), '/')
+            : ltrim((string)parse_url($urlCompleta, PHP_URL_PATH), '/');
 
-        if (str_contains($urlCompleta, $nombreBucket)) {
-            $posicionBucket = strpos($urlCompleta, $nombreBucket);
-            $pathBucket = substr($urlCompleta, $posicionBucket + strlen($nombreBucket));
-            $pathBucket = ltrim($pathBucket, '/');
-        } else {
-            $pathBucket = ltrim(parse_url($urlCompleta, PHP_URL_PATH), '/');
-        }
-
-        if (Storage::disk('gcs_images')->exists($pathBucket)) {
+        if ($pathBucket !== '' && Storage::disk('gcs_images')->exists($pathBucket)) {
             $imageContent = Storage::disk('gcs_images')->get($pathBucket);
             $nombreArchivoOriginal = pathinfo($pathBucket, PATHINFO_BASENAME);
-            
-            $nombreArchivoInterno = "fotografias/Orden_{$foto->Orden}/" . $nombreArchivoOriginal;
-            
-            $zip->addFromString($nombreArchivoInterno, $imageContent);
+            $zip->addFromString("fotografias/Orden_{$foto->Orden}/{$nombreArchivoOriginal}", $imageContent);
+            unset($imageContent);
             $fotosContador++;
         }
-    }
-    $rutaOmitidas = $this->generarExcelOmitidasMasiva($ordenes, $expedientesRaw, $registrosPagos, $tiendaId);
-
-        if ($rutaOmitidas && file_exists($rutaOmitidas)) {
-        $zip->addFile($rutaOmitidas, 'Ordenes_Omitidas.xlsx');
     }
 
     $zip->close();
 
-        if ($rutaOmitidas && file_exists($rutaOmitidas)) {
-        @unlink($rutaOmitidas);
+    if (file_exists($excelTempPath)) @unlink($excelTempPath);
+    foreach ($archivosPivotTemp as $tmpPivot) {
+        if (file_exists($tmpPivot)) @unlink($tmpPivot);
     }
 
-
-    foreach ($movimientosPorTecnologia as $nombreTecnologia => $registrosTecnologia) {
-        $nombreTecnologiaLimpio = empty($nombreTecnologia) ? 'OTRAS_TECNOLOGIAS' : str_replace(['/', '\\', '?', '*', ':', '[', ']'], '_', $nombreTecnologia);
-        $excelTemporalPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'Reporte_' . $nombreTecnologiaLimpio . '.xlsx';
-        if (file_exists($excelTemporalPath)) {
-            @unlink($excelTemporalPath);
-        }
-    }
-
-    if (!file_exists($zipPath) || filesize($zipPath) <= 22) { 
-        @unlink($zipPath);
-        return back()->with('error', 'El proceso concluyó sin datos empaquetables.');
-    }
-
-    $fotosStatus = $fotosContador > 0 ? "Fotografías OK ({$fotosContador} descargadas)" : "Fotografías: No descargado";
     session()->flash('notificacion_extraccion', [
-        'pago' => 'Pago Técnico OK',
+        'pago'       => 'Pago Técnico OK',
         'materiales' => 'Reportes de Tecnologías Generados OK',
-        'fotos' => $fotosStatus
+        'fotos'      => $fotosContador > 0 ? "Fotografías OK ({$fotosContador} descargadas)" : "Fotografías: No descargado"
     ]);
-
-    // Generar Excel de omitidas y agregarlo al ZIP
-    
 
     return response()->download($zipPath, $zipFileName)->deleteFileAfterSend(true);
 }
+
+
+    private function generarExcelPivotTecnologia(string $nombreTec, array $dataTec, array $metaPivot): string
+{
+    $spreadsheet = new Spreadsheet();
+    $expedientesMeta = $metaPivot['expedientes'];
+    $unidadesMap     = $metaPivot['unidades'];
+    $periodoTexto    = $metaPivot['periodo'];
+
+    $columnasBase = [
+        'No', 'Orden', 'virtual', 'Status', 'Tipo_servicio', 'Tipo_orden',
+        'NOMBRECLIENTE', 'DIRECCION', 'OBS', 'SIGLASCENTRAL', 'AREA', 'FECHAINSTALACION', 'TECNICO'
+    ];
+
+    $moPorOrden = [];
+    $descripcionesMO = [];
+    $matPorOrden = [];
+    $skusMat = [];
+
+    foreach ($dataTec['detalle_items'] as $item) {
+        $ord = $item['orden'];
+        if ($item['tipo'] === 'Mano de Obra') {
+            $desc = trim($item['descripcion']);
+            $descripcionesMO[$desc] = true;
+            $moPorOrden[$ord][$desc] = ($moPorOrden[$ord][$desc] ?? 0) + $item['cantidad'];
+        } else {
+            $sku = trim($item['sku']);
+            $skusMat[$sku] = true;
+            $matPorOrden[$ord][$sku][] = [
+                'cantidad' => $item['cantidad'],
+                'serie'    => trim((string)($item['serie'] ?? '')),
+            ];
+        }
+    }
+
+    $listaDescripcionesMO = array_keys($descripcionesMO);
+    $listaSkusMat = array_keys($skusMat);
+    $todasOrdenesTec = array_unique(array_merge(array_keys($moPorOrden), array_keys($matPorOrden)));
+
+    // HOJA 1: MANO DE OBRA
+    $sheetMO = $spreadsheet->getActiveSheet();
+    $sheetMO->setTitle('Mano de Obra');
+    $sheetMO->fromArray(array_merge($columnasBase, $listaDescripcionesMO), null, 'A1');
+    $sheetMO->getStyle('A1:' . $sheetMO->getHighestColumn() . '1')->getFont()->setBold(true);
+
+    $filaMO = 2;
+    foreach ($todasOrdenesTec as $ord) {
+        $exp = $expedientesMeta[$ord] ?? null;
+        $tieneMO = isset($moPorOrden[$ord]);
+        $obs = $exp['obs'] ?? '';
+        if (!$tieneMO) {
+            $obs = $obs !== '' ? "$obs | SIN ESPECIFICAR MANO DE OBRA" : 'SIN ESPECIFICAR MANO DE OBRA';
+        }
+
+        $row = [
+            $filaMO - 1, $ord, $exp['virtual'] ?? '', $exp['status'] ?? 'A',
+            $exp['tipo_servicio'] ?? '', $exp['tipo_orden'] ?? '', $exp['cliente'] ?? '',
+            $exp['direccion'] ?? '', $obs, $exp['siglas_central'] ?? '',
+            $exp['area'] ?? '', $exp['fecha_instalacion'] ?? '', $exp['tecnico'] ?? '',
+        ];
+
+        foreach ($listaDescripcionesMO as $descCol) {
+            $row[] = $moPorOrden[$ord][$descCol] ?? '';
+        }
+
+        $sheetMO->fromArray($row, null, 'A' . $filaMO++);
+    }
+
+    // HOJA 2: MATERIALES (desglose de series por fila)
+    $sheetMat = $spreadsheet->createSheet();
+    $sheetMat->setTitle('Materiales');
+    $sheetMat->fromArray(array_merge($columnasBase, $listaSkusMat), null, 'A1');
+    $sheetMat->getStyle('A1:' . $sheetMat->getHighestColumn() . '1')->getFont()->setBold(true);
+
+    $filaMat = 2;
+    foreach ($todasOrdenesTec as $ord) {
+        if (!isset($matPorOrden[$ord])) continue;
+        $exp = $expedientesMeta[$ord] ?? null;
+
+        $baseRow = [
+            $exp['id'] ?? ($filaMat - 1), $ord, $exp['virtual'] ?? '', $exp['status'] ?? 'A',
+            $exp['tipo_servicio'] ?? '', $exp['tipo_orden'] ?? '', $exp['cliente'] ?? '',
+            $exp['direccion'] ?? '', $exp['obs'] ?? '', $exp['siglas_central'] ?? '',
+            $exp['area'] ?? '', $exp['fecha_instalacion'] ?? '', $exp['tecnico'] ?? '',
+        ];
+
+        $seriados = [];
+        $miscelaneos = [];
+        $maxFilas = 1;
+
+        foreach ($listaSkusMat as $skuCol) {
+            if (!isset($matPorOrden[$ord][$skuCol])) continue;
+            $seriesValidas = [];
+            $sumaCant = 0;
+
+            foreach ($matPorOrden[$ord][$skuCol] as $mov) {
+                $sUpper = strtoupper($mov['serie']);
+                if ($mov['serie'] !== '' && $sUpper !== 'N/A' && $sUpper !== 'S/N' && $sUpper !== '0' && $sUpper !== '-') {
+                    $seriesValidas[] = $mov['serie'];
+                } else {
+                    $sumaCant += $mov['cantidad'];
+                }
+            }
+
+            if (!empty($seriesValidas)) {
+                $seriados[$skuCol] = $seriesValidas;
+                $maxFilas = max($maxFilas, count($seriesValidas));
+            } else {
+                $miscelaneos[$skuCol] = $sumaCant;
+            }
+        }
+
+        for ($i = 0; $i < $maxFilas; $i++) {
+            $rowMat = $baseRow;
+            foreach ($listaSkusMat as $skuCol) {
+                if (isset($seriados[$skuCol])) {
+                    $rowMat[] = $seriados[$skuCol][$i] ?? '';
+                } elseif (isset($miscelaneos[$skuCol])) {
+                    $rowMat[] = ($i === 0) ? $miscelaneos[$skuCol] : '';
+                } else {
+                    $rowMat[] = '';
+                }
+            }
+            $sheetMat->fromArray($rowMat, null, 'A' . $filaMat++);
+        }
+    }
+
+    // HOJA 3: RESUMEN DE COBROS
+    $sheetRes = $spreadsheet->createSheet();
+    $sheetRes->setTitle('Resumen de Cobros');
+
+    $sheetRes->setCellValue('B2', 'CUADRO DE COSTOS INSTALACIONES SERVICIOS ' . strtoupper($nombreTec));
+    $sheetRes->setCellValue('B3', 'REGION: OCCIDENTE');
+    $sheetRes->setCellValue('B4', $periodoTexto);
+    $sheetRes->getStyle('B2:B4')->getFont()->setBold(true);
+
+    $sheetRes->mergeCells('B6:G6');
+    $sheetRes->setCellValue('B6', 'REPORTE DE MANO DE OBRA');
+    $sheetRes->getStyle('B6')->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
+    $sheetRes->getStyle('B6')->getFill()->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)->getStartColor()->setRGB('FF0000');
+    $sheetRes->getStyle('B6')->getAlignment()->setHorizontal(\PhpOffice\PhpSpreadsheet\Style\Alignment::HORIZONTAL_CENTER);
+
+    $sheetRes->fromArray(['No', 'DESCRIPCION', 'UNIDAD', 'CANTIDAD REALIZADA', 'PRECIO MANO DE OBRA/UNIDAD', 'TOTAL DE MANO DE OBRA'], null, 'B7');
+    $sheetRes->getStyle('B7:G7')->getFont()->setBold(true);
+
+    $filaRes = 8;
+    $num = 1;
+    foreach ($dataTec['resumen_mo'] as $moRes) {
+        $unidad = $unidadesMap[$moRes['sku']] ?? 'UNIDAD';
+        $sheetRes->setCellValue('B' . $filaRes, $num++);
+        $sheetRes->setCellValue('C' . $filaRes, $moRes['descripcion']);
+        $sheetRes->setCellValue('D' . $filaRes, $unidad);
+        $sheetRes->setCellValue('E' . $filaRes, $moRes['cantidad']);
+        $sheetRes->setCellValue('F' . $filaRes, round($moRes['costo'], 2));
+        $sheetRes->setCellValue('G' . $filaRes, "=E{$filaRes}*F{$filaRes}");
+        $filaRes++;
+    }
+
+    $fTotalMO  = $filaRes + 2;
+    $fTotalMes = $fTotalMO + 2;
+    $fIva      = $fTotalMes + 1;
+    $fConIva   = $fIva + 1;
+    $ultimaFilaTabla = max(8, $filaRes - 1);
+
+    $sheetRes->setCellValue("E{$fTotalMO}", 'TOTAL MANO DE OBRA');
+    $sheetRes->setCellValue("G{$fTotalMO}", "=SUM(G8:G{$ultimaFilaTabla})");
+
+    $sheetRes->setCellValue("E{$fTotalMes}", 'TOTAL DEL MES');
+    $sheetRes->setCellValue("G{$fTotalMes}", "=G{$fTotalMO}");
+
+    $sheetRes->setCellValue("E{$fIva}", 'IVA 12%');
+    $sheetRes->setCellValue("G{$fIva}", "=G{$fTotalMes}*0.12");
+
+    $sheetRes->setCellValue("E{$fConIva}", 'TOTAL CON IVA');
+    $sheetRes->setCellValue("G{$fConIva}", "=G{$fTotalMes}+G{$fIva}");
+
+    $sheetRes->getStyle("E{$fTotalMO}:G{$fConIva}")->getFont()->setBold(true);
+
+    $tempPivotPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'Pivot_' . uniqid() . '.xlsx';
+    $writer = new Xlsx($spreadsheet);
+    $writer->save($tempPivotPath);
+
+    $spreadsheet->disconnectWorksheets();
+    unset($spreadsheet, $writer);
+    gc_collect_cycles();
+
+    return $tempPivotPath;
+}
+
 
 
 public function extraccionMasiva1(Request $request)
@@ -2074,78 +1786,83 @@ public function obtenerdetalless(Request $request)
         DB::connection()->disableQueryLog();
 
         if (!Auth::check()) {
-            return redirect()->route('login');
+            return response()->json(['error' => 'Sesión expirada'], 401);
         }
 
-$fkTienda = session('user_fkTienda');
-$param    = $request->input('parametros');
-$modo     = $request->input('modo', 'inicial'); // 'inicial', 'movimientos' o 'cache_bd'
+        $fkTienda     = session('user_fkTienda');
+        $param        = $request->input('parametros');
+        $modo         = $request->input('modo', 'inicial'); // 'inicial', 'movimientos' o 'cache_bd'
+        $storageVacio = $request->boolean('storage_vacio', false);
 
-$expediente = DB::table('expedientetecnico')->where('id', $param)->first();
+        $expediente = DB::table('expedientetecnico')->where('id', $param)->first();
+        $orden8     = null;
 
-// CASO 1: El técnico presionó "Recuperar Materiales del Servidor" -> Leer de cache_ordenes_pendientes
-if ($modo === 'cache_bd' && $expediente) {
-    preg_match('/^(\d{8})/', $expediente->Orden, $matches);
-    $orden8 = $matches ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
+        if ($expediente && !empty($expediente->Orden)) {
+            preg_match('/^(\d{8})/', $expediente->Orden, $matches);
+            $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
+        }
 
-    $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
-        ->where('fkTienda', $expediente->fkTienda ?? $fkTienda)
-        ->first();
+        // CASO 1: Recuperación manual ('cache_bd') o automática cuando el celular borró localStorage ('storage_vacio')
+        if (($modo === 'cache_bd' || ($modo === 'inicial' && $storageVacio)) && !empty($orden8)) {
+            $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
+                ->where('fkTienda', $expediente->fkTienda ?? $fkTienda)
+                ->first();
 
-    // Si existe respaldo en cache_ordenes_pendientes, lo devolvemos y renovamos su fecha
-    if ($cacheBD && !empty($cacheBD->items_json)) {
-        $cacheBD->touch(); // Renueva updated_at (3 días más)
-        return response()->json($cacheBD->items_json);
-    }
-    
-    // Si no había nada en cache_ordenes_pendientes, devolvemos [] para que muestre el aviso
-    return response()->json([]);
-}
+            if ($cacheBD && !empty($cacheBD->items_json)) {
+                $cacheBD->touch(); // Renueva updated_at para mantener viva la orden multi-día
 
-// CASO 2 ('inicial' o 'movimientos'): Consultar la tabla oficial movimientomateriales
-$materiales = MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sku', '=', 'movimientomateriales.SKU')
-    ->join('expedientetecnico as et', 'et.id', '=', 'movimientomateriales.fkExpediente')
-    ->where('et.id', $param)
-    ->select([
-        'movimientomateriales.serie',
-        'tmc.nombre as Descripcion',
-        'tmc.sku as sku',
-        'movimientomateriales.id as id',
-        DB::raw("COALESCE(NULLIF(movimientomateriales.fkTecnologiaarbol, ''), 0) AS fkTecnologiaarbol"),
-        DB::raw("IFNULL(movimientomateriales.cantidad, 1) as cantidad")
-    ])
-    ->get();
+                return response()->json([
+                    'items'      => $cacheBD->items_json,
+                    'tecnologia' => $cacheBD->tecnologia ?? '',
+                    'mano_obra'  => $cacheBD->mano_obra ?? '',
+                ]);
+            }
 
-// SOLO si el técnico forzó 'movimientos' (btnLimpiarSincronizar) y hay materiales reales,
-// actualizamos cache_ordenes_pendientes. Si es 'inicial' (storage vacío), NO tocamos cache_ordenes_pendientes.
-if ($modo === 'movimientos' && $materiales->isNotEmpty() && $expediente) {
-    preg_match('/^(\d{8})/', $expediente->Orden, $matches);
-    $orden8 = $matches ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
+            if ($modo === 'cache_bd') {
+                return response()->json(['items' => []]);
+            }
+        }
 
-    if (!empty($orden8)) {
-        $centro = DB::table('movimientomateriales')
-            ->where('fkExpediente', $expediente->id)
-            ->whereNotNull('CENTRO')
-            ->where('CENTRO', '<>', '')
-            ->orderBy('id', 'desc')
-            ->value('CENTRO');
+        // CASO 2 ('inicial' sin respaldo en caché o 'movimientos'): Consultar tabla oficial movimientomateriales
+        $materiales = MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sku', '=', 'movimientomateriales.SKU')
+            ->join('expedientetecnico as et', 'et.id', '=', 'movimientomateriales.fkExpediente')
+            ->where('et.id', $param)
+            ->select([
+                'movimientomateriales.serie',
+                'tmc.nombre as Descripcion',
+                'tmc.sku as sku',
+                'movimientomateriales.id as id',
+                DB::raw("COALESCE(NULLIF(movimientomateriales.fkTecnologiaarbol, ''), 0) AS fkTecnologiaarbol"),
+                DB::raw("IFNULL(movimientomateriales.cantidad, 1) as cantidad")
+            ])
+            ->get();
 
-        CacheOrdenPendiente::updateOrCreate(
-            [
-                'orden_8'  => $orden8,
-                'fkTienda' => $expediente->fkTienda ?? $fkTienda,
-            ],
-            [
-                'fkExpediente' => $expediente->id,
-                'centro'       => $centro,
-                'fkTecnico'    => $expediente->fkTecnico ?? Auth::id(),
-                'items_json'   => $materiales->toArray(),
-            ]
-        );
-    }
-}
+        // Si el técnico forzó 'movimientos' (btnLimpiarSincronizar) y hay materiales reales, actualizamos respaldo
+        if ($modo === 'movimientos' && $materiales->isNotEmpty() && !empty($orden8)) {
+            $centro = DB::table('movimientomateriales')
+                ->where('fkExpediente', $expediente->id)
+                ->whereNotNull('CENTRO')
+                ->where('CENTRO', '<>', '')
+                ->orderBy('id', 'desc')
+                ->value('CENTRO');
 
-return response()->json($materiales);
+            CacheOrdenPendiente::updateOrCreate(
+                [
+                    'orden_8'  => $orden8,
+                    'fkTienda' => $expediente->fkTienda ?? $fkTienda,
+                ],
+                [
+                    'fkExpediente' => $expediente->id,
+                    'centro'       => $centro,
+                    'fkTecnico'    => $expediente->fkTecnico ?? Auth::id(),
+                    'items_json'   => $materiales->toArray(),
+                ]
+            );
+        }
+
+        return response()->json([
+            'items' => $materiales->toArray()
+        ]);
 
     } catch (\Exception $e) {
         return response()->json(['error' => $e->getMessage()], 500);
@@ -3541,36 +3258,49 @@ if ($request->input('estatus') === 'S') {
             ->value('codigo') ?? '';
 
         // 2. Buscamos el registro en el catálogo respetando la estricta jerarquía de prioridades
-// Código corregido para la búsqueda jerárquica de costos
-$costoUnidad = Materialmanoobra::where('SKU', $skuActual)
-    ->where(function ($query) use ($fkTienda, $tecnicoCodigo) {
-        // Agrupamos con una función anónima para evitar fugas del OR global
-        $query->where('centrocostoespecifico', '=', $tecnicoCodigo) 
-              ->orWhere('centrocostoespecifico', '=', $fkTienda)    
-              ->orWhereNull('centrocostoespecifico')               
-              ->orWhere('centrocostoespecifico', '=', '');         
-    })
-    ->select('id', 'SKU', 'Descripcion', 'CATEGORIA', 'CATEGORIACOBRO', 'COSTOPAGO', 'TIPO', 'unidadmedida', 'centrocostoespecifico')
-    // El ordenamiento ahora penaliza explícitamente a centros que pertenezcan a otros técnicos
-    ->orderByRaw("CASE 
-        WHEN centrocostoespecifico = ? AND ? != '' THEN 1
-        WHEN centrocostoespecifico IS NULL OR centrocostoespecifico = '' THEN 2
-        WHEN centrocostoespecifico = ? THEN 3
-        ELSE 4 
-    END ASC", [$tecnicoCodigo, $tecnicoCodigo, $fkTienda])
-    ->first(); // Eliminamos latest() para que el peso del CASE sea el absoluto decisor
+        $costoUnidad = Materialmanoobra::where('SKU', $skuActual)
+            ->where(function ($query) use ($fkTienda, $tecnicoCodigo) {
+                $query->where('centrocostoespecifico', '=', $tecnicoCodigo) 
+                      ->orWhere('centrocostoespecifico', '=', $fkTienda)    
+                      ->orWhereNull('centrocostoespecifico')               
+                      ->orWhere('centrocostoespecifico', '=', '');         
+            })
+            ->select('id', 'SKU', 'Descripcion', 'CATEGORIA', 'CATEGORIACOBRO', 'COSTOPAGO', 'TIPO', 'unidadmedida', 'centrocostoespecifico')
+            ->orderByRaw("CASE 
+                WHEN centrocostoespecifico = ? AND ? != '' THEN 1
+                WHEN centrocostoespecifico IS NULL OR centrocostoespecifico = '' THEN 2
+                WHEN centrocostoespecifico = ? THEN 3
+                ELSE 4 
+            END ASC", [$tecnicoCodigo, $tecnicoCodigo, $fkTienda])
+            ->first();
 
+        // Identificar el tipo de ítem dando prioridad al catálogo maestro (MaterialManoObra)
+        $categoriaCatalogo = $costoUnidad ? strtoupper(trim($costoUnidad->CATEGORIA ?? '')) : '';
+        $tipoCatalogo      = $costoUnidad ? strtoupper(trim($costoUnidad->TIPO ?? '')) : '';
 
-        // =================================================================
-        // CORRECCIÓN PROTEGIDA: Evita el error "Attempt to read property on null"
-        // =================================================================
+        $tipoMov = DB::table('movimientomateriales')
+            ->where('SKU', $skuActual)
+            ->where('fkTecnico', $id_tecnico)
+            ->where('fkTienda', $fkTienda)
+            ->where('fkExpediente', $expediente->id)
+            ->value('TIPO');
+
+        $tipoItem = strtoupper(trim($tipoMov ?? ''));
+
+        // Determinar estrictamente si es Mano de Obra (nunca por defecto si es MATERIAL o TE04)
+        $esManoDeObra = (
+            $categoriaCatalogo === 'MANO DE OBRA' ||
+            $categoriaCatalogo === 'MANO OBRA' ||
+            $tipoCatalogo === 'MO' ||
+            $tipoItem === 'MO'
+        ) && $categoriaCatalogo !== 'MATERIAL' && $tipoCatalogo !== 'TE04';
+
         $costoFinal = 0;
         $unidadMedidaFinal = 'PZA';
         $tipoCatalogoMaestro = 'CARGAR EN CATALOGO MAESTRO';
 
         if ($costoUnidad) {
-            // Si el registro existe en el catálogo, extraemos sus valores reales
-            $costoFinal = ($costoUnidad->CATEGORIA === 'MANO DE OBRA' || $costoUnidad->TIPO === 'MO') 
+            $costoFinal = $esManoDeObra 
                 ? $costoUnidad->COSTOPAGO 
                 : ($costoUnidad->CATEGORIACOBRO ?? 0);
             
@@ -3578,23 +3308,16 @@ $costoUnidad = Materialmanoobra::where('SKU', $skuActual)
             $tipoCatalogoMaestro = $costoUnidad->TIPO ?? 'CARGAR EN CATALOGO MAESTRO';
         }
 
-        // 3. Historial de Movimiento de Servicio (Solo si el estatus es 'MO')
-        if ($tipoItem === "MO") {
-            // Calculamos el precio unitario base de forma segura protegiendo contra nulos
-            $precioUnitario = 0;
-            if ($costoUnidad) {
-                $precioUnitario = ($costoUnidad->CATEGORIA === 'MANO DE OBRA') 
-                    ? $costoUnidad->COSTOPAGO 
-                    : ($costoUnidad->CATEGORIACOBRO ?? 0);
-            }
+        // 3. Historial de Movimiento de Servicio (ÚNICAMENTE si es Mano de Obra real)
+        if ($esManoDeObra) {
+            $precioUnitario = $costoUnidad ? ($costoUnidad->COSTOPAGO ?? 0) : 0;
 
-            // Ejecutamos el updateOrCreate con el cálculo matemático corregido
             Pagotecnico::updateOrCreate(
                 [
-                    'Orden'     => $expediente->Orden,
-                    'SKU'       => $skuActual,
-                    'fkTienda'  => $fkTienda,
-                    'fkTecnico' => $id_tecnico,
+                    'Orden'      => $expediente->Orden,
+                    'SKU'        => $skuActual,
+                    'fkTienda'   => $fkTienda,
+                    'fkTecnico'  => $id_tecnico,
                     'Naturaleza' => 'H',
                 ], 
                 [
@@ -3608,10 +3331,9 @@ $costoUnidad = Materialmanoobra::where('SKU', $skuActual)
         }
 
         // Si es mano de obra, saltamos el bloque de inventario físico
-        if (empty($tipoItem) || str_contains($tipoItem, 'MO') || str_contains($tipoItem, 'MANO')) {
+        if ($esManoDeObra) {
             continue; 
         }
-
         // =================================================================
         // NUEVA VALIDACIÓN: Creación dinámica del producto ausente
         // =================================================================
@@ -3691,6 +3413,18 @@ $costoUnidad = Materialmanoobra::where('SKU', $skuActual)
         'AUTORIZA'         => $id_tecnico,
         'updated_at'       => $ahora
     ];
+
+    preg_match('/^(\d{8})/', (string) $expediente->Orden, $matches);
+$orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', (string) $expediente->Orden), 0, 8);
+
+if (!empty($orden8)) {
+    // Si cerró la orden ('S') o si actualizó ('I'), eliminamos la caché pendiente vieja
+    // para que la próxima lectura tome los movimientos oficiales recién guardados.
+    CacheOrdenPendiente::where('orden_8', $orden8)
+        ->where('fkTienda', $expediente->fkTienda ?? session('user_fkTienda'))
+        ->delete();
+}
+
 }
 
 if ($request->filled('obs') && trim($request->input('obs')) !== '') {

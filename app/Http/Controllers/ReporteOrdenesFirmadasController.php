@@ -680,32 +680,24 @@ class ReporteOrdenesFirmadasController extends Controller
 
 public function verificarEstadoReporte()
 {
-    $userId = auth()->id();
-    $status = Cache::get('reporte_status_' . $userId);
+    $usuarioActual = auth()->id();
 
-    if ($status) {
-        if (in_array($status['estado'], ['completado', 'error'])) {
-            Cache::forget('reporte_status_' . $userId);
+    if (Storage::disk('local')->exists('mamo_progress.json')) {
+        $datos = json_decode(Storage::disk('local')->get('mamo_progress.json'), true);
+
+        if (is_array($datos) && ($usuarioActual === null || ($datos['user_id'] ?? null) == $usuarioActual)) {
+
+            if (in_array($datos['estado'] ?? '', ['completado', 'error'])) {
+                Storage::disk('local')->delete('mamo_progress.json');
+            }
+            return response()->json($datos);
         }
-        return response()->json($status);
-    }
-
-    // Sin caché: si no hay jobs pendientes en la cola, algo murió sin escribir estado
-    try {
-        $jobsPendientes = DB::table('jobs')->count();
-    } catch (\Throwable $e) {
-        $jobsPendientes = 0;
-    }
-
-    if ($jobsPendientes === 0) {
-        return response()->json([
-            'estado'  => 'error',
-            'mensaje' => 'El proceso no generó resultado. Revisa los logs del worker (storage/logs/laravel.log).',
-        ]);
     }
 
     return response()->json(['estado' => 'procesando']);
 }
+
+
 
 public function generarExpedientePdf(Request $request)
 {

@@ -739,28 +739,26 @@ function exportarFotos() {
                     fetch('{{ route("reportes.verificar-estado") }}')
                         .then(function(res) { return res.json(); })
                         .then(function(status) {
-                            if (status.estado === 'completado') {
-                                clearInterval(intervaloServer);
-                                clearInterval(intervaloBarra);
-                                
-                                barraProgreso.style.width = '100%';
-                                porcentajeProgreso.innerText = '100%';
-                                textoProgreso.innerText = '¡Completado!';
-                                
-                                var modal = bootstrap.Modal.getInstance(document.getElementById('modalLiquidacionFirmas'));
-                                if (modal) modal.hide();
-                                
-                                if (typeof Swal !== 'undefined') Swal.fire({ icon: 'success', title: '¡Reporte Listo!', text: 'La descarga ha comenzado.', timer: 4000, showConfirmButton: true });
-                                
-                                var urlDescarga = '/reportes/descargar/' + encodeURIComponent(status.archivo);
-                                var iframe = document.createElement('iframe');
-                                iframe.style.display = 'none';
-                                iframe.src = urlDescarga;
-                                document.body.appendChild(iframe);
-                                
-                                restaurarBoton();
-                                setTimeout(function() { if (iframe.parentNode) document.body.removeChild(iframe); }, 10000);
-                            } else if (status.estado === 'error') {
+                        if (status.estado === 'completado') {
+                            clearInterval(intervaloServer);
+                            clearInterval(intervaloBarra);
+                            
+                            barraProgreso.style.width = '100%';
+                            porcentajeProgreso.innerText = '100%';
+                            textoProgreso.innerText = '¡Completado!';
+                            
+                            var modal = bootstrap.Modal.getInstance(document.getElementById('modalLiquidacionFirmas'));
+                            if (modal) modal.hide();
+                            
+                            if (typeof Swal !== 'undefined') {
+                                Swal.fire({ icon: 'success', title: '¡Reporte Listo!', text: 'La descarga ha comenzado.', timer: 4000, showConfirmButton: true });
+                            }
+                            
+                            var urlDescarga = '/reportes/descargar/' + encodeURIComponent(status.archivo);
+                            restaurarBoton();
+                            window.location.href = urlDescarga;
+                        }
+                            else if (status.estado === 'error') {
                                 clearInterval(intervaloServer);
                                 clearInterval(intervaloBarra);
                                 restaurarBoton();
