@@ -28,8 +28,8 @@ return new class extends Migration
             $table->foreign('fkTienda')->references('idTienda')->on('tienda')->onDelete('cascade');
         });
 
-        // Add fkTienda to arqueocaja table
-        Schema::table('arqueocaja', function (Blueprint $table) {
+        // Add fkTienda to ArqueoCaja table
+        Schema::table('ArqueoCaja', function (Blueprint $table) {
             $table->unsignedBigInteger('fkTienda')->nullable();
             $table->foreign('fkTienda')->references('idTienda')->on('tienda')->onDelete('cascade');
         });
@@ -101,8 +101,8 @@ return new class extends Migration
             $table->dropColumn('fkTienda');
         });
 
-        // Drop foreign key and column from arqueocaja table
-        Schema::table('arqueocaja', function (Blueprint $table) {
+        // Drop foreign key and column from ArqueoCaja table
+        Schema::table('ArqueoCaja', function (Blueprint $table) {
             $table->dropForeign(['fkTienda']);
             $table->dropColumn('fkTienda');
         });

@@ -8,9 +8,9 @@ return new class extends Migration
 {
     public function up(): void
     {
-        // 1. Agrega user_id a 'arqueocaja' (para amarrar el turno abierto al cajero)
-        if (Schema::hasTable('arqueocaja') && !Schema::hasColumn('arqueocaja', 'user_id')) {
-            Schema::table('arqueocaja', function (Blueprint $table) {
+        // 1. Agrega user_id a 'ArqueoCaja' (para amarrar el turno abierto al cajero)
+        if (Schema::hasTable('ArqueoCaja') && !Schema::hasColumn('ArqueoCaja', 'user_id')) {
+            Schema::table('ArqueoCaja', function (Blueprint $table) {
                 $table->unsignedBigInteger('user_id')->nullable()->after('fkCaja');
                 $table->foreign('user_id')->references('id')->on('users')->nullOnDelete();
             });
@@ -27,8 +27,8 @@ return new class extends Migration
 
     public function down(): void
     {
-        if (Schema::hasColumn('arqueocaja', 'user_id')) {
-            Schema::table('arqueocaja', function (Blueprint $table) {
+        if (Schema::hasColumn('ArqueoCaja', 'user_id')) {
+            Schema::table('ArqueoCaja', function (Blueprint $table) {
                 $table->dropForeign(['user_id']);
                 $table->dropColumn('user_id');
             });
