@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 
 namespace App\Services;
 
@@ -10,7 +10,7 @@ class ExpedienteTecnologiaService
     {
         DB::connection()->disableQueryLog();
 
-        // 1. Limpiar y normalizar las órdenes a 8 dígitos
+        // 1. Limpiar y normalizar las Ã³rdenes a 8 dÃ­gitos
         $ordenes8 = array_values(array_unique(array_filter(array_map(function ($o) {
             $limpia = preg_replace('/[^0-9]/', '', (string)$o);
             return strlen($limpia) >= 8 ? substr($limpia, 0, 8) : trim((string)$o);
@@ -20,7 +20,7 @@ class ExpedienteTecnologiaService
             return [];
         }
 
-        // 2. Función para cargar un árbol y subir hasta su nodo raíz
+        // 2. FunciÃ³n para cargar un Ã¡rbol y subir hasta su nodo raÃ­z
         $construirResolutorRaiz = function (string $tabla, bool $filtrarTienda = false) use ($tiendaId) {
             $nodos = [];
             $skuToNodoId = [];
@@ -73,10 +73,10 @@ class ExpedienteTecnologiaService
             return [$obtenerRaizPorId, $mapaSkuRaiz];
         };
 
-        // Árbol A: arbolmaterial (para resolver fkTecnologiaarbol subiendo a la raíz)
+        // Ãrbol A: arbolmaterial (para resolver fkTecnologiaarbol subiendo a la raÃ­z)
         [$raizArbolMaterial, $mapaSkuArbolMaterial] = $construirResolutorRaiz('arbolmaterial', false);
 
-        // Árbol B: treematerialescategoria (para Prioridad 3 buscando por SKU subiendo a la raíz)
+        // Ãrbol B: treematerialescategoria (para Prioridad 3 buscando por SKU subiendo a la raÃ­z)
         [, $mapaSkuTreeCategoria] = $construirResolutorRaiz('treematerialescategoria', true);
 
         // 3. Mapear expedientes activos (id => Orden8)
@@ -94,7 +94,7 @@ class ExpedienteTecnologiaService
             $expedientesIds[] = $e->id;
         }
 
-        // Catálogo ligero por SKU usando CATEGORIACOBRO
+        // CatÃ¡logo ligero por SKU usando CATEGORIACOBRO
         $catalogoSku = [];
         $cursorMamo = DB::table('MaterialManoObra')
             ->where(function ($q) use ($tiendaId) {
@@ -233,7 +233,7 @@ class ExpedienteTecnologiaService
             ];
         }
 
-        // Prioridad 2: Histórico más reciente por SKU en movimientomateriales
+        // Prioridad 2: HistÃ³rico mÃ¡s reciente por SKU en movimientomateriales
         $historicoSkuTec = [];
         if (!empty($skusSinMatch)) {
             $cursorHist = DB::table('movimientomateriales')
@@ -265,11 +265,11 @@ class ExpedienteTecnologiaService
             if (isset($matchExactoMO[$llave])) {
                 $tecNombre = $matchExactoMO[$llave]; // Prioridad 1: Coincidencia exacta
             } elseif (isset($historicoSkuTec[$pago['sku']])) {
-                $tecNombre = $historicoSkuTec[$pago['sku']]; // Prioridad 2: Histórico reciente por SKU
+                $tecNombre = $historicoSkuTec[$pago['sku']]; // Prioridad 2: HistÃ³rico reciente por SKU
             } elseif (isset($mapaSkuTreeCategoria[$pago['sku']])) {
-                $tecNombre = $mapaSkuTreeCategoria[$pago['sku']]; // Prioridad 3: Nodo raíz en treematerialescategoria
+                $tecNombre = $mapaSkuTreeCategoria[$pago['sku']]; // Prioridad 3: Nodo raÃ­z en treematerialescategoria
             } elseif (isset($mapaSkuArbolMaterial[$pago['sku']])) {
-                $tecNombre = $mapaSkuArbolMaterial[$pago['sku']]; // Respaldo: Nodo raíz en arbolmaterial
+                $tecNombre = $mapaSkuArbolMaterial[$pago['sku']]; // Respaldo: Nodo raÃ­z en arbolmaterial
             } else {
                 $tecNombre = 'SIN_TECNOLOGIA';
             }
@@ -313,7 +313,7 @@ class ExpedienteTecnologiaService
     }
 
     /**
-     * Obtiene datos generales de los expedientes para armar el Excel dinámico (Pivot).
+     * Obtiene datos generales de los expedientes para armar el Excel dinÃ¡mico (Pivot).
      */
     public function obtenerMetadatosPivot(array $ordenes, int $tiendaId): array
     {
