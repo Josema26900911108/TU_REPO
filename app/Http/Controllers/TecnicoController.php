@@ -120,6 +120,53 @@ public function BucketOrdenes(Request $request, $usbucket = null)
 
 }
 
+public function eliminarFoto($id)
+{
+    if (!auth()->user()->can('borrar_foto')) {
+        return response()->json([
+            'success' => false,
+            'message' => 'No tienes permisos para eliminar fotografías.'
+        ], 403);
+    }
+
+    try {
+        $foto = Expedientefotograficotecnico::findOrFail($id);
+
+        if ($foto->fotografia) {
+            $bucket = config('filesystems.disks.gcs_images.bucket', 'sistema-pv-imagenes-tienda');
+            
+            // Extrae exactamente lo que sigue después de "/sistema-pv-imagenes-tienda/"
+            $pathRelativo = $foto->fotografia;
+            if (str_contains($pathRelativo, $bucket . '/')) {
+                $pathRelativo = explode($bucket . '/', $pathRelativo, 2)[1];
+            }
+            $pathRelativo = ltrim(urldecode($pathRelativo), '/');
+
+            if (Storage::disk('gcs_images')->exists($pathRelativo)) {
+                Storage::disk('gcs_images')->delete($pathRelativo);
+            } else {
+                \Log::warning("Archivo no encontrado en GCS al intentar eliminar: {$pathRelativo}");
+            }
+        }
+
+        $foto->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Fotografía eliminada correctamente de la nube y de la orden.'
+        ]);
+    } catch (\Exception $e) {
+        \Log::error('Error al eliminar foto en TecnicoController: ' . $e->getMessage());
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Error al eliminar la fotografía: ' . $e->getMessage()
+        ], 500);
+    }
+}
+
+
+
   public function cambiarEstatus(Request $request)
     {
         // 1. Validar los datos recibidos del formulario/modal

@@ -106,12 +106,33 @@
     background: #f5f7fa;
 }
 
+
 .galeria-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
 .galeria-item { position: relative; overflow: hidden; max-width: 100%; border-radius: 6px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.1); }
 .galeria-item:hover { transform: scale(1.02); }
 .galeria-item img { width: 100%; height: 110px; object-fit: cover; display: block; background-color: #e9ecef; }
 .galeria-item .galeria-caption { font-size: 10px; padding: 4px 6px; color: #555; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .galeria-item .btn-edit-overlay { position: absolute; top: 4px; right: 4px; background: rgba(13, 110, 253, 0.9); color: #fff; border: none; border-radius: 50%; width: 26px; height: 26px; cursor: pointer; font-size: 13px; display: flex; align-items: center; justify-content: center; }
+.galeria-item .btn-delete-foto {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    background: rgba(220, 53, 69, 0.92);
+    color: #fff;
+    border: none;
+    border-radius: 50%;
+    width: 26px;
+    height: 26px;
+    cursor: pointer;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 5;
+}
+.galeria-item .btn-delete-foto:hover {
+    background: #bb2d3b;
+}
 
 #modalEditorFoto .canvas-wrapper { position: relative; background: #000; max-height: 65vh; overflow: auto; text-align: center; }
 #canvasEditor { max-width: 100%; display: block; margin: 0 auto; cursor: crosshair; }
@@ -712,6 +733,8 @@ let trazoActual = null;
 let canvasDibujo = null;
 let ctxDibujo = null;
 let fueArrastrado = false;
+const PUEDE_BORRAR_FOTO = @json(auth()->user()->can('borrar_foto'));
+
 
 // =========================================================================
 // 2. PUENTE TÁCTIL PARA JQUERY UI (.draggable + doble toque en móvil)
@@ -970,6 +993,69 @@ const SVG_FALLBACK_GALERIA = "data:image/svg+xml,%3Csvg xmlns='http://w3.org' wi
         if (fotoObj) abrirEditorFoto(fotoObj);
     });
 
+    $('#galeriaFotosGrid').on('click', '.btn-delete-foto', function (e) {
+    e.stopPropagation();
+    e.preventDefault();
+    const idFoto = $(this).closest('.galeria-item').data('id');
+    confirmarEliminarFoto(idFoto);
+});
+
+function confirmarEliminarFoto(idFoto) {
+    Swal.fire({
+        title: '¿Eliminar fotografía?',
+        text: 'Esta acción borrará permanentemente la imagen de la nube y de la orden. ¿Estás seguro?',
+        icon: 'warning',
+        showCancelButton: true,
+        confirmButtonColor: '#dc3545',
+        cancelButtonColor: '#6c757d',
+        confirmButtonText: 'Sí, borrar fotografía',
+        cancelButtonText: 'Cancelar',
+        allowOutsideClick: false
+    }).then((result) => {
+        if (result.isConfirmed) {
+            Swal.fire({
+                title: 'Eliminando...',
+                text: 'Borrando fotografía del servidor y de la nube',
+                allowOutsideClick: false,
+                didOpen: () => { Swal.showLoading(); }
+            });
+
+            let urlEliminar = "{{ route('expediente.foto.eliminar', ['id' => ':id']) }}".replace(':id', idFoto);
+
+            $.ajax({
+                url: urlEliminar,
+                method: 'DELETE',
+                data: {
+                    _token: "{{ csrf_token() }}"
+                },
+                success: function (resp) {
+                    Swal.close();
+                    // Eliminar de la lista local y refrescar galería al instante
+                    FOTOS_REGISTRADAS = FOTOS_REGISTRADAS.filter(f => f.id != idFoto);
+                    renderizarGaleriaFotos();
+
+                    Swal.fire({
+                        icon: 'success',
+                        title: 'Eliminada',
+                        text: resp.message || 'La fotografía se eliminó correctamente.',
+                        timer: 1600,
+                        showConfirmButton: false
+                    });
+                },
+                error: function (xhr) {
+                    Swal.fire(
+                        'Error',
+                        xhr.responseJSON && xhr.responseJSON.message
+                            ? xhr.responseJSON.message
+                            : 'No se pudo eliminar la fotografía.',
+                        'error'
+                    );
+                }
+            });
+        }
+    });
+}
+
 
 function renderizarGaleriaFotos() {
     const $grid = $('#galeriaFotosGrid');
@@ -995,9 +1081,14 @@ function renderizarGaleriaFotos() {
         }
         const nombre = (foto.fotografia || 'foto').split('/').pop();
 
+        const btnBorrarHtml = PUEDE_BORRAR_FOTO
+            ? '<button type="button" class="btn-delete-foto" title="Eliminar fotografía">🗑️</button>'
+            : '';
+
         htmlAcumulado +=
             '<div class="galeria-item" data-id="' + foto.id + '">' +
                 '<img src="' + url + '" alt="' + nombre + '" loading="lazy" onerror="this.onerror=null;this.src=\'' + SVG_FALLBACK_GALERIA + '\';">' +
+                btnBorrarHtml +
                 '<button type="button" class="btn-edit-overlay" title="Editar overlays">✏️</button>' +
                 '<div class="galeria-caption">' + nombre + '</div>' +
             '</div>';

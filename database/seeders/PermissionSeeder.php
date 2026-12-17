@@ -215,6 +215,7 @@ class PermissionSeeder extends Seeder
             'ver-bucketOrdenesGeneral',
             'panel-ordenes-pendientes',
             'panel_ordenes_pendientes_general',
+            'borrar_foto',
 
             //contrata
             'ver-contrata',

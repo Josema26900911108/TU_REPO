@@ -622,6 +622,10 @@ Route::get('/tecn/materiales/{id}', [TecnicoController::class, 'InsertarMaterial
 Route::post('/memoria-fotografica', [TecnicoController::class, 'generarMemoriaFotografica'])
     ->name('pagotecnico.memoria-fotografica');    
 
+    Route::delete('/expediente/foto/{id}/eliminar', [TecnicoController::class, 'eliminarFoto'])
+    ->name('expediente.foto.eliminar')
+    ->middleware('can:borrar_foto');
+
 
 Route::get('/documentosap/lista',[documentosapController::class,'index'])->name('documentosap.lista');
 
