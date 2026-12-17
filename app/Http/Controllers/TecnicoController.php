@@ -1843,17 +1843,32 @@ public function obtenerdetalless(Request $request)
         $storageVacio = $request->boolean('storage_vacio', false);
 
         $expediente = DB::table('expedientetecnico')->where('id', $param)->first();
-        $orden8     = null;
+        if (!$expediente) {
+            return response()->json(['items' => [], 'fuente' => 'vacio']);
+        }
 
-        if ($expediente && !empty($expediente->Orden)) {
+        $estatusOrden = strtoupper(trim($expediente->Status ?? ''));
+        $tiendaId     = $expediente->fkTienda ?? $fkTienda;
+        $orden8       = null;
+
+        if (!empty($expediente->Orden)) {
             preg_match('/^(\d{8})/', $expediente->Orden, $matches);
             $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
         }
 
-        $tiendaId = $expediente->fkTienda ?? $fkTienda;
+        // =====================================================================
+        // REGLA 1: Si la orden está CERRADA ('C'), SOLO lee movimientomateriales
+        // =====================================================================
+        if ($estatusOrden === 'C') {
+            $materiales = $this->consultarMovimientosOficiales($param);
+            return response()->json([
+                'items'  => $materiales->toArray(),
+                'fuente' => 'movimientos_cerrada'
+            ]);
+        }
 
         // =====================================================================
-        // CASO 1: Recuperación MANUAL explícita (Botón "Recuperar Materiales")
+        // REGLA 2: Botón manual "Recuperar Materiales del Servidor" ('cache_bd')
         // =====================================================================
         if ($modo === 'cache_bd') {
             if (!empty($orden8)) {
@@ -1867,29 +1882,18 @@ public function obtenerdetalless(Request $request)
                         'items'      => $cacheBD->items_json,
                         'tecnologia' => $cacheBD->tecnologia ?? '',
                         'mano_obra'  => $cacheBD->mano_obra ?? '',
+                        'fuente'     => 'cache_bd'
                     ]);
                 }
             }
-            return response()->json(['items' => []]);
+            return response()->json(['items' => [], 'fuente' => 'vacio']);
         }
 
         // =====================================================================
-        // CASO 2: Consultar SIEMPRE primero la tabla oficial (movimientomateriales)
+        // REGLA 3: Consultar SIEMPRE primero la tabla oficial (movimientomateriales)
         // =====================================================================
-        $materiales = MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sku', '=', 'movimientomateriales.SKU')
-            ->join('expedientetecnico as et', 'et.id', '=', 'movimientomateriales.fkExpediente')
-            ->where('et.id', $param)
-            ->select([
-                'movimientomateriales.serie',
-                'tmc.nombre as Descripcion',
-                'tmc.sku as sku',
-                'movimientomateriales.id as id',
-                DB::raw("COALESCE(NULLIF(movimientomateriales.fkTecnologiaarbol, ''), 0) AS fkTecnologiaarbol"),
-                DB::raw("IFNULL(movimientomateriales.cantidad, 1) as cantidad")
-            ])
-            ->get();
+        $materiales = $this->consultarMovimientosOficiales($param);
 
-        // Si el técnico forzó 'movimientos' (btnLimpiarSincronizar), actualizamos el respaldo en caché
         if ($modo === 'movimientos' && !empty($orden8)) {
             if ($materiales->isNotEmpty()) {
                 $centro = DB::table('movimientomateriales')
@@ -1900,10 +1904,7 @@ public function obtenerdetalless(Request $request)
                     ->value('CENTRO');
 
                 CacheOrdenPendiente::updateOrCreate(
-                    [
-                        'orden_8'  => $orden8,
-                        'fkTienda' => $tiendaId,
-                    ],
+                    ['orden_8' => $orden8, 'fkTienda' => $tiendaId],
                     [
                         'fkExpediente' => $expediente->id,
                         'centro'       => $centro,
@@ -1912,27 +1913,28 @@ public function obtenerdetalless(Request $request)
                     ]
                 );
             } else {
-                // Si en movimientomateriales no hay nada, limpiamos cualquier caché fantasma
                 CacheOrdenPendiente::where('orden_8', $orden8)
                     ->where('fkTienda', $tiendaId)
                     ->delete();
             }
 
             return response()->json([
-                'items' => $materiales->toArray()
+                'items'  => $materiales->toArray(),
+                'fuente' => 'movimientos'
             ]);
         }
 
-        // Si encontramos registros oficiales en movimientomateriales, los devolvemos de inmediato
+        // Si existen registros oficiales en movimientomateriales, se devuelven con prioridad
         if ($materiales->isNotEmpty()) {
             return response()->json([
-                'items' => $materiales->toArray()
+                'items'  => $materiales->toArray(),
+                'fuente' => 'movimientos'
             ]);
         }
 
         // =====================================================================
-        // CASO 3: Fallback automático (Solo si movimientomateriales está vacío
-        // y el navegador entró sin localStorage)
+        // REGLA 4: Fallback automático a CacheOrdenPendiente si movimientomateriales
+        // está vacío y el dispositivo no tenía localStorage
         // =====================================================================
         if ($storageVacio && !empty($orden8)) {
             $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
@@ -1945,18 +1947,37 @@ public function obtenerdetalless(Request $request)
                     'items'      => $cacheBD->items_json,
                     'tecnologia' => $cacheBD->tecnologia ?? '',
                     'mano_obra'  => $cacheBD->mano_obra ?? '',
+                    'fuente'     => 'cache_bd_auto'
                 ]);
             }
         }
 
         return response()->json([
-            'items' => []
+            'items'  => [],
+            'fuente' => 'vacio'
         ]);
 
     } catch (\Exception $e) {
         return response()->json(['error' => $e->getMessage()], 500);
     }
 }
+
+private function consultarMovimientosOficiales($expedienteId)
+{
+    return MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sku', '=', 'movimientomateriales.SKU')
+        ->join('expedientetecnico as et', 'et.id', '=', 'movimientomateriales.fkExpediente')
+        ->where('et.id', $expedienteId)
+        ->select([
+            'movimientomateriales.serie',
+            'tmc.nombre as Descripcion',
+            'tmc.sku as sku',
+            'movimientomateriales.id as id',
+            DB::raw("COALESCE(NULLIF(movimientomateriales.fkTecnologiaarbol, ''), 0) AS fkTecnologiaarbol"),
+            DB::raw("IFNULL(movimientomateriales.cantidad, 1) as cantidad")
+        ])
+        ->get();
+}
+
 
 
 

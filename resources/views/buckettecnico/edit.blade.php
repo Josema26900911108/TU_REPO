@@ -330,9 +330,12 @@
         @endphp
     </ol>
 
+@if ($orden->Status != 'C')
     <button type="button" class="btn btn-warning btn-sm mb-2" onclick="recuperarCacheDesdeServidor()">
         <i class="fa-solid fa-cloud-arrow-down me-1"></i> Recuperar Materiales del Servidor
     </button>
+@endif
+
 
     <ul id="contextMenu" class="dropdown-menu">
         <li><a href="#" id="editNode">Editar</a></li>
@@ -1413,6 +1416,44 @@ const ordenActualCache = "{{ $orden->Orden }}";
 const expedienteIdActual = "{{ $id3 ?? 0 }}";
 const llaveCache = 'cache_materiales_' + ordenActualCache;
 window.CLAVE_CACHE_COMBOS = 'combos_orden_' + ordenActualCache;
+const estatusOrdenActual = "{{ strtoupper(trim($orden->Status ?? '')) }}";
+const TRES_DIAS_MS = 3 * 24 * 60 * 60 * 1000;
+
+// 1. Limpiador automático de órdenes con más de 3 días en localStorage (libera RAM/Storage)
+window.limpiarCacheExpirada = function() {
+    const ahora = Date.now();
+    const clavesParaBorrar = [];
+
+    for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('combos_orden_')) {
+            const numOrden = k.replace('combos_orden_', '');
+            try {
+                const data = JSON.parse(localStorage.getItem(k)) || {};
+                if (!data.actualizadoEn || (ahora - data.actualizadoEn) > TRES_DIAS_MS) {
+                    clavesParaBorrar.push(numOrden);
+                }
+            } catch (e) {
+                clavesParaBorrar.push(numOrden);
+            }
+        }
+    }
+
+    clavesParaBorrar.forEach(num => {
+        localStorage.removeItem('combos_orden_' + num);
+        localStorage.removeItem('cache_materiales_' + num);
+    });
+};
+
+// Ejecutar limpieza de 3 días al cargar la vista
+window.limpiarCacheExpirada();
+
+// Si la orden está cerrada ('C'), purgar cualquier rastro local de inmediato
+if (estatusOrdenActual === 'C') {
+    localStorage.removeItem(llaveCache);
+    localStorage.removeItem(window.CLAVE_CACHE_COMBOS);
+}
+
 
 let allItems = JSON.parse(localStorage.getItem(llaveCache)) || [];
 let cont = allItems.length > 0 ? Math.max(...allItems.map(i => i.index || 1)) + 1 : 1;
@@ -1623,29 +1664,30 @@ function renderizarFilaHTML(material) {
     $('#detalle_tbody').append(fila);
 }
 function llenaritems() {
-    let guardadoLocal = localStorage.getItem(llaveCache);
-
-    // 1. Si existe la clave en localStorage y tiene ítems pendientes, usamos el avance local
-    if (guardadoLocal !== null) {
-        allItems = JSON.parse(guardadoLocal) || [];
-        if (allItems.length > 0) {
-            $('#detalle_tbody').empty();
-            $("input[name^='items[']").remove();
-            allItems.forEach(function(material) {
-                renderizarFilaHTML(material);
-            });
-            cont = Math.max(...allItems.map(i => i.index || 1)) + 1;
-            return;
+    // Si la orden está cerrada ('C'), ignoramos localStorage y vamos directo a movimientomateriales
+    if (estatusOrdenActual !== 'C') {
+        const guardadoLocal = localStorage.getItem(llaveCache);
+        if (guardadoLocal !== null) {
+            allItems = JSON.parse(guardadoLocal) || [];
+            if (allItems.length > 0) {
+                $('#detalle_tbody').empty();
+                $("input[name^='items[']").remove();
+                allItems.forEach(material => renderizarFilaHTML(material));
+                cont = Math.max(...allItems.map(i => i.index || 1)) + 1;
+                return;
+            }
         }
     }
 
-    // 2. Si localStorage está vacío, SIEMPRE vamos directo a los movimientos oficiales en BD
+    // Si no hay datos en localStorage (o Status == 'C'), consultamos al servidor
     $.ajax({
         url: "{{ route('inventariolistadetalles') }}",
         method: 'GET',
-        data: { parametros: expedienteIdActual, modo: 'movimientos' },
+        data: { parametros: expedienteIdActual, storage_vacio: 1 },
         success: function(response) {
-            let lista = Array.isArray(response) ? response : (response.items || []);
+            const lista = Array.isArray(response) ? response : (response.items || []);
+            const fuente = response.fuente || 'movimientos';
+
             $('#detalle_tbody').empty();
             allItems = [];
             $("input[name^='items[']").remove();
@@ -1669,14 +1711,35 @@ function llenaritems() {
 
             cont = allItems.length + 1;
 
-            // Solo cargamos combos si vienen de la BD y no hay selección local previa
-            if (!localStorage.getItem(window.CLAVE_CACHE_COMBOS) && (response.tecnologia || response.mano_obra)) {
-                let combos = {
-                    tecnologia: response.tecnologia || '',
-                    manoObra: response.mano_obra || '',
-                    actualizadoEn: Date.now()
-                };
-                window.guardarEnStorageSeguro(window.CLAVE_CACHE_COMBOS, JSON.stringify(combos));
+            // Solo guardamos en localStorage si la orden NO está cerrada ('C') y hay ítems
+            if (estatusOrdenActual !== 'C' && allItems.length > 0) {
+                window.guardarEnStorageSeguro(llaveCache, JSON.stringify(allItems));
+                let datosOrden = JSON.parse(localStorage.getItem(window.CLAVE_CACHE_COMBOS)) || {};
+                if (response.tecnologia) datosOrden.tecnologia = response.tecnologia;
+                if (response.mano_obra) datosOrden.manoObra = response.mano_obra;
+                datosOrden.actualizadoEn = Date.now();
+                window.guardarEnStorageSeguro(window.CLAVE_CACHE_COMBOS, JSON.stringify(datosOrden));
+            }
+
+            // Mostrar Pop-up informativo al técnico cuando se cargó desde BD por falta de caché local
+            if (estatusOrdenActual !== 'C' && allItems.length > 0) {
+                if (fuente === 'movimientos') {
+                    Swal.fire({
+                        icon: 'info',
+                        title: 'Inventario cargado desde Base de Datos',
+                        html: 'Se muestran los materiales registrados oficialmente en <strong>Movimiento de Materiales</strong>.<br><br>' +
+                              'Si tenías cambios recientes sin guardar en el respaldo, presiona <strong>"Recuperar Materiales del Servidor"</strong>.',
+                        confirmButtonText: 'Entendido'
+                    });
+                } else if (fuente === 'cache_bd_auto') {
+                    Swal.fire({
+                        icon: 'success',
+                        title: 'Borrador recuperado de la nube',
+                        text: 'No había movimientos guardados aún, por lo que se restauró tu última caché respaldada en el servidor.',
+                        timer: 2800,
+                        showConfirmButton: false
+                    });
+                }
             }
         },
         error: function(xhr) {
@@ -1685,7 +1748,7 @@ function llenaritems() {
                 Swal.fire({
                     icon: 'warning',
                     title: 'Sesión pausada',
-                    text: 'Tu sesión se inactivó temporalmente. La página se recargará para actualizar tus credenciales.'
+                    text: 'Tu sesión se inactivó temporalmente. La página se recargará.'
                 }).then(() => { location.reload(); });
             } else {
                 Swal.fire('Error', 'No se pudo cargar el material: ' + xhr.responseText, 'error');
@@ -1693,7 +1756,6 @@ function llenaritems() {
         }
     });
 }
-
 
 function prepareForm(estatus, MSJ) {
     document.getElementById('estatus_input').value = estatus;
