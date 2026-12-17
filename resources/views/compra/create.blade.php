@@ -585,6 +585,7 @@
     let preciocompra = [];
     let precioventa = [];
     let nombre = [];
+    
     let resultadoiva = 0;
     let cantidadarticulos = 0;
     let formula = '';
@@ -1166,6 +1167,12 @@ $('#contenedor-camara-web').addClass('d-none');
 
  $('#comprobante_id').on('change', function() {
     var comprobanteId = $(this).val();
+    formulas = [];
+monto = [];
+cuenta = [];
+idcuenta = []; // <--- AGREGAR ESTA LÍNEA
+tipo = [];
+formula = '';
 
     if (comprobanteId) {
         $.ajax({
@@ -1197,10 +1204,11 @@ $('#contenedor-camara-web').addClass('d-none');
 
                     // Almacenar en las variables indexadas globales
                     formulas[index] = detalle.formula;
-                    monto[index] = detalle.valorminimo;
-                    cuenta[index] = detalle.cuenta_contable_nombre;
-                    tipo[index] = detalle.Naturaleza;
-                    formula = detalle.formuladoc;
+                    monto[index]    = detalle.valorminimo;
+                    cuenta[index]   = detalle.cuenta_contable_nombre;
+                    idcuenta[index] = detalle.id; // <--- AGREGAR ESTA LÍNEA (ID real de cuentas_contables)
+                    tipo[index]     = detalle.Naturaleza;
+                    formula         = detalle.formuladoc;
                 });
 
                 // 2. 🚀 CLAVE DEFINITIVA: Ejecutar el cálculo contable UNA SOLA VEZ fuera del bucle
@@ -2281,20 +2289,22 @@ function sumarArreglos(arr1, arr2, A) {
             idReal = index + 1; // Caída segura temporal si no se definió
         }
 
-        var row = '<tr id="filaCC' + index + '">' +
-            '<td></td>' +
-            '<td>' +
-                '<input name="idcuenta[]" type="hidden" value="' + idReal + '">' +
-                '<input name="arrayidcuenta[]" type="hidden" value="' + idReal + '">' +
-                '<input name="cuentacontable_id[]" type="hidden" value="' + idReal + '">' +
-                '<input name="fkCuenetaContable[]" type="hidden" value="' + idReal + '">' + // Error ortográfico de tu DB
-            '</td>' +
-            '<td>' + (cuenta[index] || 'Cuenta Contable') + '</td>' +
-            '<td class="small-text">N/A</td>' +
-            '<td><input name="arraymonto[]" type="number" class="form-control form-control-sm" value="' + resultados[index] + '" readonly></td>' +
-            '<td><input name="arraytipomovimiento[]" type="text" class="form-control form-control-sm" value="' + tipo[index] + '" readonly></td>' +
-            '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarCC(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>' +
-            '</tr>';
+// Dentro de sumarArreglos y sumarArreglosInput:
+var row = '<tr id="filaCC' + index + '">' +
+    '<td></td>' +
+    '<td>' +
+        '<input name="idcuenta[]" type="hidden" value="' + idReal + '">' +
+        '<input name="arrayidcuenta[]" type="hidden" value="' + idReal + '">' +
+        '<input name="cuentacontable_id[]" type="hidden" value="' + idReal + '">' +
+        '<input name="fkCuenetaContable[]" type="hidden" value="' + idReal + '">' +
+    '</td>' +
+    '<td>' + (cuenta[index] || 'Cuenta Contable') + '</td>' +
+    '<td class="small-text">' + (arr1[index] || 'N/A') + '</td>' + // <-- AQUÍ ESTABA 'N/A' FIJO
+    '<td><input name="arraymonto[]" type="number" class="form-control form-control-sm" value="' + resultados[index] + '" readonly></td>' +
+    '<td><input name="arraytipomovimiento[]" type="text" class="form-control form-control-sm" value="' + tipo[index] + '" readonly></td>' +
+    '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarCC(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>' +
+    '</tr>';
+
         
         tableBody.append(row);
         monto[index] = resultados[index];
@@ -2328,20 +2338,22 @@ function sumarArreglosInput(arr1, arr2, A) {
             idReal = index + 1;
         }
 
-        var row = '<tr id="filaCC' + index + '">' +
-            '<td></td>' +
-            '<td>' +
-                '<input name="idcuenta[]" type="hidden" value="' + idReal + '">' +
-                '<input name="arrayidcuenta[]" type="hidden" value="' + idReal + '">' +
-                '<input name="cuentacontable_id[]" type="hidden" value="' + idReal + '">' +
-                '<input name="fkCuenetaContable[]" type="hidden" value="' + idReal + '">' +
-            '</td>' +
-            '<td>' + (cuenta[index] || 'Cuenta Contable') + '</td>' +
-            '<td class="small-text">N/A</td>' +
-            '<td><input name="arraymonto[]" type="number" class="form-control form-control-sm" value="' + resultados[index] + '"></td>' +
-            '<td><input name="arraytipomovimiento[]" type="text" class="form-control form-control-sm" value="' + tipo[index] + '" readonly></td>' +
-            '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarCC(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>' +
-            '</tr>';
+// Dentro de sumarArreglos y sumarArreglosInput:
+var row = '<tr id="filaCC' + index + '">' +
+    '<td></td>' +
+    '<td>' +
+        '<input name="idcuenta[]" type="hidden" value="' + idReal + '">' +
+        '<input name="arrayidcuenta[]" type="hidden" value="' + idReal + '">' +
+        '<input name="cuentacontable_id[]" type="hidden" value="' + idReal + '">' +
+        '<input name="fkCuenetaContable[]" type="hidden" value="' + idReal + '">' +
+    '</td>' +
+    '<td>' + (cuenta[index] || 'Cuenta Contable') + '</td>' +
+    '<td class="small-text">' + (arr1[index] || 'N/A') + '</td>' + // <-- AQUÍ ESTABA 'N/A' FIJO
+    '<td><input name="arraymonto[]" type="number" class="form-control form-control-sm" value="' + resultados[index] + '" readonly></td>' +
+    '<td><input name="arraytipomovimiento[]" type="text" class="form-control form-control-sm" value="' + tipo[index] + '" readonly></td>' +
+    '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarCC(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>' +
+    '</tr>';
+
         
         tableBody.append(row);
         monto[index] = resultados[index];

@@ -49,6 +49,67 @@ class detallecomprobanteController extends Controller
         return view('detallecomprobante.create', compact('cuentacontable', 'detallecomprobante', 'comprobante','comprobanteId'));
     }
 
+public function updateNaturaleza(Request $request)
+{
+    try {
+        $request->validate([
+            'id'         => 'required|integer|exists:detalle_comprobantes,id',
+            'Naturaleza' => 'required|string|in:D,H',
+        ]);
+
+        $idDetalle       = $request->input('id');
+        $nuevaNaturaleza = $request->input('Naturaleza');
+
+        DB::transaction(function () use ($idDetalle, $nuevaNaturaleza, $request) {
+            $detalleAnterior    = DB::table('detalle_comprobantes')->where('id', $idDetalle)->first();
+            $naturalezaAnterior = $detalleAnterior->Naturaleza;
+
+            $teniaMovimientos = 0;
+            if (\Illuminate\Support\Facades\Schema::hasTable('folio')) {
+                $teniaMovimientos = DB::table('folio')
+                    ->where('fkComprobante', $detalleAnterior->fkComprobante)
+                    ->exists() ? 1 : 0;
+            }
+
+            DB::table('detalle_comprobantes')
+                ->where('id', $idDetalle)
+                ->update([
+                    'Naturaleza' => $nuevaNaturaleza,
+                    'updated_at' => now()
+                ]);
+
+            DB::table('auditoria_detalle_comprobantes')->insert([
+                'fkDetalleComprobante' => $idDetalle,
+                'fkComprobante'        => $detalleAnterior->fkComprobante,
+                'fkUsuario'            => Auth::id(),
+                'campo_modificado'     => 'Naturaleza',
+                'valor_anterior'       => $naturalezaAnterior,
+                'valor_nuevo'          => $nuevaNaturaleza,
+                'tenia_movimientos'    => $teniaMovimientos,
+                'ip_origen'            => $request->ip(),
+                'created_at'           => now(),
+                'updated_at'           => now(),
+            ]);
+
+            $this->registrarNuevaVersionEstructura(
+                $detalleAnterior->fkComprobante,
+                "Actualización de Naturaleza en detalle #{$idDetalle} ({$naturalezaAnterior} -> {$nuevaNaturaleza})",
+                $request->ip()
+            );
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Naturaleza actualizada y auditada correctamente.'
+        ], 200);
+
+    } catch (\Exception $e) {
+        return response()->json([
+            'error' => 'Error al actualizar naturaleza: ' . $e->getMessage()
+        ], 500);
+    }
+}
+
 
         public function obtenerdetalles(Request $request)
     {
@@ -61,21 +122,25 @@ class detallecomprobanteController extends Controller
 
                 $pdo = DB::getPdo();
         $stmt = $pdo->prepare("
-    SELECT
-        cc.id as idcuentacontable,
-        dc.formula,
-        cc.nombre,
-        dc.Naturaleza,
-        dc.valorminimo as resultado
-    FROM
-        dbsistemaventa.detalle_comprobantes as dc
-    INNER JOIN
-        cuentas_contables as cc
-    ON
-        cc.id = dc.fkCuentaContable
-    WHERE
-        dc.fkComprobante = :id
-");
+            SELECT
+                dc.id as id_detalle,
+                cc.id as idcuentacontable,
+                dc.formula,
+                cc.nombre,
+                dc.Naturaleza,
+                dc.valorminimo as resultado,
+                dc.tipo_arqueo
+            FROM
+                detalle_comprobantes as dc
+            INNER JOIN
+                cuentas_contables as cc
+            ON
+                cc.id = dc.fkCuentaContable
+            WHERE
+                dc.fkComprobante = :id
+        ");
+
+
 
 $stmt->execute(['id' => $comprobanteId]);
 
@@ -124,6 +189,7 @@ return response()->json($detallecomprobante);
     }
     public function store(Request $request)
     {
+try {
         $request->validate([
             'arraynombre.*'          => 'required|string|max:255',
             'arrayNaturaleza.*'      => 'required|string|max:2',
@@ -141,26 +207,82 @@ return response()->json($detallecomprobante);
         $arraynaturalezas      = $request->input('arrayNaturaleza');
         $arraytiposArqueo      = $request->input('arraytipo_arqueo', []);
 
-        DetalleComprobante::where('fkComprobante', $arraycomprobanteId[0])->delete();
+        $comprobanteId = $arraycomprobanteId[0] ?? null;
 
-        foreach ($arraynombres as $index => $nombre) {
-            $tipoArq = $arraytiposArqueo[$index] ?? 'NO_APLICA';
+        DB::transaction(function () use ($comprobanteId, $arraynombres, $arrayformulas, $arrayvaloresminimos, $arraycuentascontables, $arraynaturalezas, $arraytiposArqueo, $request) {
+            DetalleComprobante::where('fkComprobante', $comprobanteId)->delete();
 
-            DB::table('detalle_comprobantes')->insert([
-                'nombre'           => (string) $nombre,
-                'formula'          => (string) $arrayformulas[$index],
-                'Naturaleza'       => (string) $arraynaturalezas[$index],
-                'valorminimo'      => (float) $arrayvaloresminimos[$index],
-                'fkComprobante'    => $arraycomprobanteId[$index],
-                'fkCuentaContable' => $arraycuentascontables[$index] ?? null,
-                'tipo_arqueo'      => ($tipoArq === 'NO_APLICA') ? null : $tipoArq,
-                'created_at'       => now(),
-                'updated_at'       => now(),
-            ]);
-        }
+            foreach ($arraynombres as $index => $nombre) {
+                $tipoArq = $arraytiposArqueo[$index] ?? 'NO_APLICA';
+
+                DB::table('detalle_comprobantes')->insert([
+                    'nombre'           => (string) $nombre,
+                    'formula'          => (string) $arrayformulas[$index],
+                    'Naturaleza'       => (string) $arraynaturalezas[$index],
+                    'valorminimo'      => (float) $arrayvaloresminimos[$index],
+                    'fkComprobante'    => $comprobanteId,
+                    'fkCuentaContable' => $arraycuentascontables[$index] ?? null,
+                    'tipo_arqueo'      => ($tipoArq === 'NO_APLICA') ? null : $tipoArq,
+                    'created_at'       => now(),
+                    'updated_at'       => now(),
+                ]);
+            }
+
+            // Registrar nueva versión de toda la estructura guardada
+            $this->registrarNuevaVersionEstructura(
+                $comprobanteId,
+                'Actualización general de estructura del comprobante',
+                $request->ip()
+            );
+        });
 
         return redirect()->route('comprobante.index')->with('success', 'Se ha agregado Exitosamente');
+
+        } catch (Exception $e) {
+            Log::error('Error al crear detalle de comprobante: '.$e->getMessage());
+            return redirect()->back()->withInput()->withErrors(['error' => 'Ocurrió un error al crear el detalle de comprobante.']);
+        }
+
     }
+
+private function registrarNuevaVersionEstructura($comprobanteId, $motivo, $ip)
+{
+    $ahora = now();
+
+    // 1. Obtener el último número de versión registrado para este comprobante
+    $ultimaVersion = DB::table('comprobante_estructura_versiones')
+        ->where('fkComprobante', $comprobanteId)
+        ->max('numero_version') ?? 0;
+
+    // 2. Cerrar la vigencia de la versión activa anterior
+    DB::table('comprobante_estructura_versiones')
+        ->where('fkComprobante', $comprobanteId)
+        ->whereNull('vigente_hasta')
+        ->update([
+            'vigente_hasta' => $ahora,
+            'updated_at'    => $ahora,
+        ]);
+
+    // 3. Capturar el snapshot completo de la estructura actual
+    $estructuraActual = DB::table('detalle_comprobantes')
+        ->where('fkComprobante', $comprobanteId)
+        ->get();
+
+    // 4. Insertar la nueva versión vigente con los nombres exactos de tus columnas
+    DB::table('comprobante_estructura_versiones')->insert([
+        'fkComprobante'       => $comprobanteId,
+        'numero_version'      => $ultimaVersion + 1,
+        'fkUsuario'           => Auth::id(),
+        'motivo_cambio'       => $motivo,
+        'snapshot_estructura' => json_encode($estructuraActual, JSON_UNESCAPED_UNICODE),
+        'vigente_desde'       => $ahora,
+        'vigente_hasta'       => null,
+        'ip_origen'           => $ip,
+        'created_at'          => $ahora,
+        'updated_at'          => $ahora,
+    ]);
+}
+
 
     
 public function edit(Comprobante $comprobante) {
@@ -192,7 +314,68 @@ public function edit(Comprobante $comprobante) {
 
     return view('detallecomprobante.edit', compact('comprobante', 'cuentacontable', 'detallecomprobante', 'comprobanteId'));
 }
+public function updateArqueo(Request $request)
+{
+    try {
+        $request->validate([
+            'id'          => 'required|integer|exists:detalle_comprobantes,id',
+            'tipo_arqueo' => 'required|string|in:NO_APLICA,CE,VO,CC,D,OG,CH,VA',
+        ]);
 
+        $idDetalle = $request->input('id');
+        $valor     = ($request->input('tipo_arqueo') === 'NO_APLICA') ? null : $request->input('tipo_arqueo');
+
+        DB::transaction(function () use ($idDetalle, $valor, $request) {
+            // 1. Obtener estado anterior antes de modificar
+            $detalleAnterior = DB::table('detalle_comprobantes')->where('id', $idDetalle)->first();
+            $valorAnterior   = $detalleAnterior->tipo_arqueo;
+
+            // 2. Verificar si el comprobante ya tiene movimientos contables registrados en folios
+            $teniaMovimientos = DB::table('detallefolio')
+                ->where('fkCuenetaContable', $detalleAnterior->fkComprobante)
+                ->exists() ? 1 : 0;
+
+            // 3. Actualizar la fila en detalle_comprobantes
+            DB::table('detalle_comprobantes')
+                ->where('id', $idDetalle)
+                ->update([
+                    'tipo_arqueo' => $valor,
+                    'updated_at'  => now()
+                ]);
+
+            // 4. Registrar el cambio puntual en auditoria_detalle_comprobantes (columnas exactas)
+            DB::table('auditoria_detalle_comprobantes')->insert([
+                'fkDetalleComprobante' => $idDetalle,
+                'fkComprobante'        => $detalleAnterior->fkComprobante,
+                'fkUsuario'            => Auth::id(),
+                'campo_modificado'     => 'tipo_arqueo',
+                'valor_anterior'       => $valorAnterior ?? 'NO_APLICA',
+                'valor_nuevo'          => $valor ?? 'NO_APLICA',
+                'tenia_movimientos'    => $teniaMovimientos,
+                'ip_origen'            => $request->ip(),
+                'created_at'           => now(),
+                'updated_at'           => now(),
+            ]);
+
+            // 5. Registrar el snapshot general en comprobante_estructura_versiones
+            $this->registrarNuevaVersionEstructura(
+                $detalleAnterior->fkComprobante,
+                'Actualización de tipo de arqueo en detalle #' . $idDetalle . ' (' . ($valorAnterior ?? 'NO_APLICA') . ' -> ' . ($valor ?? 'NO_APLICA') . ')',
+                $request->ip()
+            );
+        });
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Tipo de arqueo actualizado y auditado correctamente.'
+        ], 200);
+
+    } catch (\Exception $e) {
+        return response()->json([
+            'error' => 'Error al actualizar tipo de arqueo: ' . $e->getMessage()
+        ], 500);
+    }
+}
 
 
 }

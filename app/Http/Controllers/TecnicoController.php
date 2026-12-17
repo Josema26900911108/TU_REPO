@@ -2073,17 +2073,27 @@ public function obtenerFotoBase64($id)
 {
     $foto = Expedientefotograficotecnico::findOrFail($id);
 
-    if (!$foto->fotografia || !Storage::disk('gcs')->exists($foto->fotografia)) {
-        return response()->json(['error' => 'Imagen no encontrada en GCS'], 404);
+    if (!$foto->fotografia) {
+        return response()->json(['error' => 'Registro sin fotografía'], 404);
     }
 
-    $contenido = Storage::disk('gcs')->get($foto->fotografia);
-    $mime = Storage::disk('gcs')->mimeType($foto->fotografia) ?: 'image/jpeg';
+    // Extrae la ruta relativa dentro del bucket si viene como URL completa
+    $prefix = 'https://googleapis.com';
+    $pathRelativo = str_replace($prefix, '', $foto->fotografia);
+    $pathRelativo = ltrim($pathRelativo, '/');
+
+    if (!Storage::disk('gcs_images')->exists($pathRelativo)) {
+        return response()->json(['error' => 'Imagen no encontrada en GCS', 'path' => $pathRelativo], 404);
+    }
+
+    $contenido = Storage::disk('gcs_images')->get($pathRelativo);
+    $mime = (new \finfo(FILEINFO_MIME_TYPE))->buffer($contenido) ?: 'image/jpeg';
 
     return response()->json([
         'base64' => 'data:' . $mime . ';base64,' . base64_encode($contenido)
     ]);
 }
+
 
 
 
@@ -3212,8 +3222,15 @@ $costoUnidad = Materialmanoobra::where('SKU', $skuActual)
                             $fileName = trim($nombreLimpio, '_') . "_" . trim($productoNombreLimpio, '_') . "_" . uniqid() . ".{$extension}";
                             $gcsPath = "fotos/ordenes/{$expediente->Orden}/{$fileName}";
 
-                            Storage::disk('gcs_images')->put($gcsPath, $fileData, 'public');
-                            $urlFotografia = Storage::disk('gcs_images')->url($gcsPath);
+                                // 4. Subir a Google Cloud Storage (sin 'public' para evitar conflicto con ACL uniforme)
+                                $subido = Storage::disk('gcs_images')->put($gcsPath, $fileData);
+
+                                if (!$subido) {
+                                    throw new \Exception("Google Cloud Storage rechazó la subida del archivo: {$gcsPath}");
+                                }
+
+                                $urlFotografia = Storage::disk('gcs_images')->url($gcsPath);
+
              
                             Expedientefotograficotecnico::create([
                                 'fkTienda'   => $fkTienda,
@@ -3550,7 +3567,7 @@ public function guardarFotografiaAjax(Request $request)
                     $gcsPath  = "fotos/ordenes/{$orden}/{$fileName}";
 
                     // 4. Subir a Google Cloud Storage
-                    Storage::disk('gcs_images')->put($gcsPath, $fileData, 'public');
+                    Storage::disk('gcs_images')->put($gcsPath, $fileData);
                     $urlFotografia = Storage::disk('gcs_images')->url($gcsPath);
 
                     // 5. Registrar en Base de Datos incluyendo meta_data
@@ -3586,13 +3603,18 @@ public function guardarFotografiaAjax(Request $request)
             'message' => 'Ninguna imagen pudo ser procesada correctamente o el formato Base64 era inválido.'
         ], 400);
 
-    } catch (\Exception $e) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Error crítico interno en el servidor.',
-            'error'   => $e->getMessage()
-        ], 500);
-    }
+} catch (\Exception $e) {
+    \Log::error('Error al subir foto en TecnicoController: ' . $e->getMessage(), [
+        'linea' => $e->getLine(),
+        'archivo' => $e->getFile()
+    ]);
+
+    return response()->json([
+        'success' => false,
+        'message' => 'Error al procesar: ' . $e->getMessage()
+    ], 500);
+}
+
 }
 
 

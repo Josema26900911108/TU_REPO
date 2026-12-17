@@ -52,13 +52,17 @@ return [
         'storage_api_uri' => null, 
         'visibility' => 'public',
     ],
-    
-    'gcs_images' => [
+'gcs_images' => [
     'driver' => 'gcs',
     'project_id' => 'able-handbook-478300-q6',
     'bucket' => 'sistema-pv-imagenes-tienda',
-    'key_file' => null, // 👈 Al poner null, hereda de forma limpia la identidad de la máquina virtual
+    'key_file' => file_exists(storage_path('app/able-handbook-478300-q6-97fd93412319.json'))
+        ? json_decode(file_get_contents(storage_path('app/able-handbook-478300-q6-97fd93412319.json')), true)
+        : null,
+    'throw' => true,
 ],
+
+
 
 
         's3' => [

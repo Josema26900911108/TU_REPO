@@ -545,7 +545,7 @@ $(document).ready(function() {
         });
 
         $.ajax({
-            url: "{{ route('detallecomprobante.update-arqueo') }}",
+            url: "{{ route('arqueocaja.detalle-contable') }}",
             type: 'POST',
             dataType: 'json',
             data: { _token: '{{ csrf_token() }}', id: cajaId },

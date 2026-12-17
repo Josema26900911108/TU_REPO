@@ -174,6 +174,32 @@ public function obtenerDetalleArqueoContable(Request $request)
     }
 }
 
+public function obtenerDetalleArqueoContableG(Request $request)
+{
+    try {
+        $idArqueo = $request->input('id');
+        $arqueo   = ArqueoCaja::findOrFail($idArqueo);
+
+        $response = [
+            ['MetodoPago' => 'CEI', 'Monto' => (float) ($arqueo->CEI ?? 0)],
+            ['MetodoPago' => 'CEF', 'Monto' => (float) ($arqueo->CEF ?? 0)],
+            ['MetodoPago' => 'VD',  'Monto' => (float) ($arqueo->VD  ?? 0)],
+            ['MetodoPago' => 'VO',  'Monto' => (float) ($arqueo->VO  ?? 0)],
+            ['MetodoPago' => 'D',   'Monto' => (float) ($arqueo->D   ?? 0)],
+            ['MetodoPago' => 'CC',  'Monto' => (float) ($arqueo->CC  ?? 0)],
+            ['MetodoPago' => 'OG',  'Monto' => (float) ($arqueo->OG  ?? 0)],
+        ];
+
+        return response()->json($response, 200);
+
+    } catch (\Exception $e) {
+        return response()->json([
+            'error' => 'Error al obtener balances del arqueo: ' . $e->getMessage()
+        ], 500);
+    }
+}
+
+
 
 
 public function updateTipoArqueo(Request $request)

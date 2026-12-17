@@ -52,6 +52,8 @@
                                             <th class="text-white">Minimo</th>
                                             <th class="text-white">Descripcion</th>
                                             <th class="text-white">Tipo Arqueo</th>
+                                            <th class="text-white text-center">Clasificación</th>
+
                                             <th></th>
                                         </tr>
                                     </thead>
@@ -77,19 +79,24 @@
                                             <td>
                                                 {{($item->nombre)}}
                                             </td>
-                                            <td>
-                                                <select class="form-select form-select-sm select-tipo-arqueo" data-id="{{ $item->id }}">
-                                                    <option value="NO_APLICA" {{ is_null($item->tipo_arqueo) ? 'selected' : '' }}>No aplica</option>
-                                                    <option value="CE" {{ $item->tipo_arqueo == 'CE' ? 'selected' : '' }}>CE - Cuenta de Efectivo</option>
-                                                    <option value="VO" {{ $item->tipo_arqueo == 'VO' ? 'selected' : '' }}>VO - Cuenta de Otros Medios</option>
-                                                    <option value="CC" {{ $item->tipo_arqueo == 'CC' ? 'selected' : '' }}>CC - Cuenta de Ventas a Crédito</option>
-                                                    <option value="D"  {{ $item->tipo_arqueo == 'D' ? 'selected' : '' }}>D - Cuenta de Descuentos</option>
-                                                    <option value="OG" {{ $item->tipo_arqueo == 'OG' ? 'selected' : '' }}>OG - Cuenta de Otros Gastos</option>
-                                                    <option value="CH" {{ $item->tipo_arqueo == 'CH' ? 'selected' : '' }}>CH - Cuenta de Cheques</option>
-                                                    <option value="VA" {{ $item->tipo_arqueo == 'VA' ? 'selected' : '' }}>VA - Cuenta de Vales</option>
-                                                </select>
+                                            @php
+                                                $etiquetasArqueo = [
+                                                    'CE' => ['texto' => 'Efectivo (CE)', 'clase' => 'bg-success'],
+                                                    'VO' => ['texto' => 'Otros Medios (VO)', 'clase' => 'bg-info text-dark'],
+                                                    'CC' => ['texto' => 'Ventas Crédito (CC)', 'clase' => 'bg-primary'],
+                                                    'D'  => ['texto' => 'Descuentos (D)', 'clase' => 'bg-warning text-dark'],
+                                                    'OG' => ['texto' => 'Otros Gastos (OG)', 'clase' => 'bg-danger'],
+                                                    'CH' => ['texto' => 'Cheques (CH)', 'clase' => 'bg-secondary'],
+                                                    'VA' => ['texto' => 'Vales (VA)', 'clase' => 'bg-dark'],
+                                                ];
+                                                $infoActual = $etiquetasArqueo[$item->tipo_arqueo] ?? ['texto' => 'No aplica', 'clase' => 'bg-light text-muted border'];
+                                            @endphp
+                                            <td class="text-center align-middle">
+                                                <span id="badge-arqueo-{{ $item->id }}" class="badge {{ $infoActual['clase'] }}">
+                                                    {{ $infoActual['texto'] }}
+                                                </span>
                                             </td>
-                                        </tr>
+
                                         @endforeach
                                     </tbody>
                                 </table>

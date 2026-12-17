@@ -261,6 +261,18 @@ Route::post('/arqueocaja/store/{arqueocaja}', [ArqueoCajaController::class, 'sto
 Route::post('/detallecomprobante/update-arqueo', [ArqueoCajaController::class, 'obtenerDetalleArqueoContable'])
      ->name('detallecomprobante.update-arqueo');
 
+     Route::post('/detallecomprobante/update-naturaleza', [detallecomprobanteController::class, 'updateNaturaleza'])
+    ->name('detallecomprobante.update-naturaleza');
+
+
+// Antes probablemente la tenías apuntando a obtenerDetalleArqueoContable:
+Route::post('/updetallecomprobante/update-arqueo', [DetalleComprobanteController::class, 'updateArqueo'])
+    ->name('detallecomprobante.update-arqueo-detalle');
+
+Route::post('/arqueocaja/detalle-contable', [ArqueoCajaController::class, 'obtenerDetalleArqueoContableG'])
+    ->name('arqueocaja.detalle-contable');
+
+
 Route::post('/cash/abrir-turno', [CashRegisterController::class, 'abrirTurno'])->name('cash.abrir');
 Route::post('/cash/cerrar-turno/{id}', [CashRegisterController::class, 'cerrarTurno'])->name('cash.cerrar');
 Route::post('/cash/trasladar', [CashRegisterController::class, 'trasladarCaja'])->name('cash.trasladar');
@@ -440,6 +452,7 @@ Route::post('arqueocaja/compra/{arqueocaja}', [compraController::class, 'generar
 
 
 Route::get('/compras/detalles/{idComprobante}', [compraController::class, 'mostrarDetalles']);
+
 Route::get('/compras/detallesSCAN/{SKU}', [compraController::class, 'mostrarDetallesScanner']);
 
 Route::get('/comprar/SCANdetalles/{SKU}', [compraController::class, 'mostrarDetallesCompraScanner']);
