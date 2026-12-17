@@ -151,83 +151,168 @@ class CashRegisterController extends Controller
     /**
      * 2. CIERRE DE TURNO (Calcula cuadre, incluye ChCo/Vales, actualiza caja y genera Folio de ajuste)
      */
-    public function cerrarTurno(Request $request, $id)
-    {
-        $request->validate([
-            'efectivo_fisico_contenedor' => 'required|numeric|min:0',
-            'cheques_cierre' => 'nullable|numeric|min:0',
-            'vales_cierre' => 'nullable|numeric|min:0',
-            'comprobante_id' => 'nullable|exists:comprobantes,id'
-        ]);
+public function cerrarTurno(Request $request)
+{
+    $request->validate([
+        'idArqueoCaja'            => 'required|integer|exists:arqueocaja,idArqueoCaja',
+        'CEF'                     => 'required|numeric|min:0',
+        'ChCo'                    => 'nullable|numeric|min:0',
+        'vales'                   => 'nullable|numeric|min:0',
+        'comprobante_diferencia'  => 'nullable|integer|exists:comprobantes,id',
+        'desglose_denominaciones' => 'nullable|string',
+    ]);
 
-        try {
-            DB::beginTransaction();
+    try {
+        DB::beginTransaction();
 
-            $arqueo = DB::table('arqueocaja')->where('idArqueoCaja', $id)->first();
-            if (!$arqueo || $arqueo->Estatus !== 'A') {
-                return response()->json(['error' => 'El turno no existe o ya fue cerrado.'], 422);
-            }
+        $userId   = auth()->id();
+        $fkTienda = session('user_fkTienda');
+        $idArqueo = (int) $request->input('idArqueoCaja');
 
-            $cef = floatval($request->efectivo_fisico_contenedor);
-            $chco = floatval($request->cheques_cierre ?? 0);
-            $vales = floatval($request->vales_cierre ?? 0);
+        // 1. Bloquear registro para evitar doble cierre concurrente
+        $arqueo = DB::table('arqueocaja')
+            ->where('idArqueoCaja', $idArqueo)
+            ->lockForUpdate()
+            ->first();
 
-            // Cuadre: (Inicial + Ventas Efectivo - Gastos) vs (Efectivo + Cheques + Vales contados)
-            $esperadoEnGaveta = ($arqueo->CEI + $arqueo->VD) - $arqueo->OG;
-            $totalFisicoContado = $cef + $chco + $vales;
-            $diferencia = round($totalFisicoContado - $esperadoEnGaveta, 2);
-
-            // A) Cerrar arqueocaja
-            DB::table('arqueocaja')->where('idArqueoCaja', $id)->update([
-                'CEF' => $cef,
-                'ChCo' => $chco,
-                'vales' => $vales,
-                'D' => $diferencia,
-                'Estatus' => 'C', // Cerrado
-                'updated_at' => now()
-            ]);
-
-            // B) Actualizar cash_registers
-            DB::table('cash_registers')->where('id', $arqueo->fkCaja)->update([
-                'closing_amount' => $totalFisicoContado,
-                'closed_at' => now()
-            ]);
-
-            // C) Registrar movimiento de cierre en tabla 'caja'
-            DB::table('caja')->insert([
-                'tipo_movimiento' => 'CIERRE_CAJA',
-                'monto' => $totalFisicoContado,
-                'saldo' => $totalFisicoContado,
-                'descripcion' => "Cierre Arqueo #{$id} | Diferencia: Q.{$diferencia}",
-                'EstatusContable' => 'C',
-                'idArqueoCaja' => $id,
-                'idCaja' => $arqueo->fkCaja,
-                'EstatusArqueo' => 'C',
-                'fkTienda' => $arqueo->fkTienda,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-
-            // D) Si hay sobrante o faltante y se eligió comprobante, contabilizar la diferencia en Folios
-            if ($diferencia != 0 && $request->filled('comprobante_id')) {
-                $concepto = $diferencia > 0 ? 'Sobrante de Caja' : 'Faltante de Caja';
-                $this->crearFolioContable(
-                    $request->comprobante_id,
-                    abs($diferencia),
-                    "{$concepto} en Cierre Arqueo #{$id}",
-                    $arqueo->fkTienda
-                );
-            }
-
-            DB::commit();
-            return response()->json([
-                'success' => "Turno cerrado. Diferencia registrada: Q. " . number_format($diferencia, 2)
-            ]);
-        } catch (Exception $e) {
-            DB::rollBack();
-            return response()->json(['error' => 'Error al cerrar caja: ' . $e->getMessage()], 500);
+        if (!$arqueo) {
+            throw new \Exception("No se encontró el registro de arqueo solicitado.");
         }
+
+        if (strtoupper(trim($arqueo->Estatus)) === 'C') {
+            throw new \Exception("Este turno de caja ya fue cerrado anteriormente y es inmutable.");
+        }
+
+        // 2. Cálculos exactos de cuadre
+        $cei        = round(floatval($arqueo->CEI ?? 0), 2);
+        $vd         = round(floatval($arqueo->VD  ?? 0), 2);
+        $og         = round(floatval($arqueo->OG  ?? 0), 2);
+        $cefContado = round(floatval($request->input('CEF', 0)), 2);
+        $cheques    = round(floatval($request->input('ChCo', 0)), 2);
+        $vales      = round(floatval($request->input('vales', 0)), 2);
+
+        $efectivoEsperado = round(($cei + $vd) - $og, 2);
+        $diferencia       = round($cefContado - $efectivoEsperado, 2); // (+) Sobrante | (-) Faltante
+        $montoAbsDif      = abs($diferencia);
+
+        $folioDiferenciaId = null;
+        $comprobanteDifId  = $request->input('comprobante_diferencia');
+
+        // 3. Si hay Sobrante o Faltante, exigir comprobante y generar póliza contable auditable
+        if ($montoAbsDif >= 0.01) {
+            if (empty($comprobanteDifId)) {
+                throw new \Exception("Existe una diferencia de Q. " . number_format($diferencia, 2) . ". Debe seleccionar un Comprobante Contable de ajuste para cerrar.");
+            }
+
+            $esSobrante = ($diferencia > 0);
+            $tipoTexto  = $esSobrante ? 'SOBRANTE' : 'FALTANTE';
+            $compDif    = DB::table('comprobantes')->where('id', $comprobanteDifId)->first();
+
+            $folioDiferenciaId = DB::table('Folio')->insertGetId([
+                'descripcion'          => "Ajuste por {$tipoTexto} de caja en cierre Turno #{$idArqueo} por Q. " . number_format($montoAbsDif, 2),
+                'cabecera'             => "Arqueo de Caja - {$tipoTexto}",
+                'EstatusContable'      => 'C',
+                'TipoFolio'            => 'A',
+                'FechaContabilizacion' => now(),
+                'fkUsuario'            => $userId,
+                'fkComprobante'        => $comprobanteDifId,
+                'idOrigen'             => $idArqueo,
+                'TipoMovimiento'       => 'C',
+                'fkTienda'             => $fkTienda,
+                'created_at'           => now(),
+                'updated_at'           => now(),
+            ]);
+
+            $lineasPlantilla = DB::table('detalle_comprobantes')
+                ->where('fkComprobante', $comprobanteDifId)
+                ->get();
+
+            foreach ($lineasPlantilla as $linea) {
+                // Si la cuenta es de caja ('CE' / 'OG'), su lado se ajusta automáticamente al sentido del sobrante/faltante:
+                // Sobrante (+): Caja va al DEBE (D) | Faltante (-): Caja va al HABER (H)
+                $naturalezaFinal = strtoupper(trim($linea->Naturaleza));
+                if (in_array($linea->tipo_arqueo, ['CE', 'OG'])) {
+                    $naturalezaFinal = $esSobrante ? 'D' : 'H';
+                } else {
+                    $naturalezaFinal = $esSobrante ? 'H' : 'D';
+                }
+
+                DB::table('DetalleFolio')->insert([
+                    'Monto'             => $montoAbsDif,
+                    'Naturaleza'        => $naturalezaFinal,
+                    'fkCuenetaContable' => $linea->fkCuentaContable,
+                    'fkUsuario'         => $userId,
+                    'fkTienda'          => $fkTienda,
+                    'fkFolio'           => $folioDiferenciaId,
+                    'created_at'        => now(),
+                    'updated_at'        => now(),
+                ]);
+            }
+        }
+
+        // 4. Actualizar registro maestro en 'arqueocaja'
+        $datosUpdate = [
+            'CEF'        => $cefContado,
+            'D'          => $diferencia,
+            'ChCo'       => $cheques,
+            'vales'      => $vales,
+            'Estatus'    => 'C',
+            'updated_at' => now(),
+        ];
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('arqueocaja', 'desglose_denominaciones')) {
+            $datosUpdate['desglose_denominaciones'] = $request->input('desglose_denominaciones');
+        }
+        if (\Illuminate\Support\Facades\Schema::hasColumn('arqueocaja', 'fkFolioDiferencia')) {
+            $datosUpdate['fkFolioDiferencia'] = $folioDiferenciaId;
+        }
+
+        DB::table('arqueocaja')
+            ->where('idArqueoCaja', $idArqueo)
+            ->update($datosUpdate);
+
+        // 5. Cerrar movimientos operativos de 'caja' e insertar registro de cierre
+        DB::table('caja')
+            ->where('idArqueoCaja', $idArqueo)
+            ->where('EstatusArqueo', 'A')
+            ->update([
+                'EstatusArqueo' => 'C',
+                'updated_at'    => now(),
+            ]);
+
+        $registroCierre = [
+            'tipo_movimiento' => 'CIERRE_TURNO',
+            'monto'           => $cefContado,
+            'saldo'           => $cefContado,
+            'descripcion'     => "Cierre Turno #{$idArqueo} | Esperado: Q." . number_format($efectivoEsperado, 2) . " | Contado: Q." . number_format($cefContado, 2) . " | Dif: Q." . number_format($diferencia, 2),
+            'EstatusContable' => 'C',
+            'idVenta'         => 0,
+            'idCompra'        => 0,
+            'idArqueoCaja'    => $idArqueo,
+            'idCaja'          => $arqueo->fkCaja,
+            'EstatusArqueo'   => 'C',
+            'fkTienda'        => $fkTienda,
+            'fkBanco'         => 0,
+            'fkOtro'          => 0,
+            'created_at'      => now(),
+            'updated_at'      => now(),
+        ];
+
+        if (\Illuminate\Support\Facades\Schema::hasColumn('caja', 'fkFolio') && $folioDiferenciaId) {
+            $registroCierre['fkFolio'] = $folioDiferenciaId;
+        }
+
+        DB::table('caja')->insert($registroCierre);
+
+        DB::commit();
+
+        return redirect()->back()->with('success', "Turno #{$idArqueo} cerrado correctamente. Diferencia registrada: Q. " . number_format($diferencia, 2));
+
+    } catch (\Exception $e) {
+        DB::rollBack();
+        return redirect()->back()->with('error', 'Error al cerrar turno: ' . $e->getMessage());
     }
+}
 
         /**
      * 3. TRASLADO ENTRE CAJAS (Ej. De Caja Registradora a Caja General / Bóveda)

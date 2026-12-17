@@ -193,9 +193,6 @@ $compras = Compra::with('comprobante', 'proveedore.persona', 'tienda')
 }
 
 
-
-
-
 public function store(StoreCompraRequest $request)
 {
     try {
@@ -206,7 +203,7 @@ public function store(StoreCompraRequest $request)
         DB::beginTransaction();
 
         $fkTienda = session('user_fkTienda');
-        $userId   = auth()->id(); // ID real del usuario (no se sobreescribe en los bucles)
+        $userId   = auth()->id();
 
         // 1. Recuperar los arrays de la petición
         $arrayProducto_id      = $request->get('arrayidproducto');
@@ -271,13 +268,16 @@ public function store(StoreCompraRequest $request)
             'TipoMovimiento'       => 'C'
         ]);
 
+        
         // 4. Llenar DetalleFolio
         $cuentaArray = count($arrayidcuenta ?? []);
+        $arraytipo_arqueo = $request->get('arraytipo_arqueo', []);
         $cont = 0;
         while ($cont < $cuentaArray) {
             DetalleFolio::create([
                 'Monto'             => $arraymonto[$cont],
                 'Naturaleza'        => $arraytipomovimiento[$cont],
+                'tipo_arqueo'       => $arraytipo_arqueo[$cont] ?? null, // <--- Se guarda directo en el asiento
                 'fkCuenetaContable' => $arrayidcuenta[$cont],
                 'fkUsuario'         => $userId,
                 'fkTienda'          => $fkTienda,
@@ -287,11 +287,9 @@ public function store(StoreCompraRequest $request)
             ]);
             $cont++;
         }
-        // =========================================================================
-        // PASO 1: CONSOLIDACIÓN DIRECTA Y LIMPIA DE PRODUCTOS
-        // =========================================================================
-        $productosConsolidados = [];
 
+        // 5. Consolidación limpia de productos
+        $productosConsolidados = [];
         $idsProductos = array_values($arrayProducto_id ?? []);
         $cantidades   = array_values($arrayCantidad ?? []);
         $fechas       = array_values($arrayFechaVencimiento ?? []);
@@ -329,10 +327,7 @@ public function store(StoreCompraRequest $request)
         }
 
         $productosConsolidados = array_values($productosConsolidados);
-
-        // =========================================================================
-        // PASO 2: INSERCIÓN EN LOTES, PIVOTE DE COMPRA Y KARDEX
-        // =========================================================================
+        // 6. Inserción en lotes, pivote de compra y Kardex
         $posicion = 1;
         $lotesPorActualizar = [];
 
@@ -402,118 +397,54 @@ public function store(StoreCompraRequest $request)
             $posicion++;
         }
 
-        // =========================================================================
-        // PASO 3: SOBREESCRITURA DE SEGURIDAD EN LOTES (POST-TRIGGERS)
-        // =========================================================================
+        // 7. Sobreescritura de seguridad en lotes (Post-Triggers)
         foreach ($lotesPorActualizar as $loteUpdate) {
             DB::table('lotesalarma')
                 ->where('id', $loteUpdate['id'])
                 ->update(['cantidad' => $loteUpdate['cantidad']]);
         }
-        // =========================================================================
-        // PASO 4: IMPACTO EN ARQUEO DE CAJA Y KARDEX DE EFECTIVO (SI TIENE TURNO ACTIVO)
-        // =========================================================================
-        $turnoActivo = DB::table('arqueocaja')
-            ->where('user_id', $userId)
-            ->whereRaw("TRIM(UPPER(Estatus)) = 'A'")
-            ->orderByDesc('idArqueoCaja')
-            ->first();
 
-        if ($turnoActivo) {
-            $detallesArqueo = DB::table('detalle_comprobantes')
-                ->where('fkComprobante', $comprobante_id)
-                ->whereNotNull('tipo_arqueo')
-                ->where('tipo_arqueo', '!=', 'NO_APLICA')
-                ->get();
-
-            foreach ($detallesArqueo as $det) {
-                $columnaDestino = null;
-                $esSalida = false;
-                $naturalezaLinea = strtoupper(trim($det->Naturaleza));
-
-                // 1. Efectivo físico ('CE' o 'OG'): Haber (H) = Sale dinero -> OG | Debe (D) = Entra dinero -> VD
-                if (in_array($det->tipo_arqueo, ['CE', 'OG'])) {
-                    if ($naturalezaLinea === 'H') {
-                        $columnaDestino = 'OG';
-                        $esSalida = true;
-                    } else {
-                        $columnaDestino = 'VD';
-                        $esSalida = false;
-                    }
-                }
-                // 2. Otros medios, crédito, descuentos, cheques o vales (solo afectan caja si entran en Debe 'D')
-                elseif ($naturalezaLinea === 'D') {
-                    $mapaOtros = [
-                        'VO' => 'VO',
-                        'CC' => 'CC',
-                        'D'  => 'D',
-                        'CH' => 'ChCo',
-                        'VA' => 'vales',
-                    ];
-                    $columnaDestino = $mapaOtros[$det->tipo_arqueo] ?? null;
-                    $esSalida = false;
-                }
-
-                if (!$columnaDestino) {
-                    continue;
-                }
-
-                // 3. Tomar el monto exacto enviado desde la tabla contable del formulario;
-                // si no vino en el request, calcularlo con la fórmula de la plantilla
-                $montoCuenta = 0;
-                if (!empty($arrayidcuenta) && is_array($arrayidcuenta)) {
-                    foreach ($arrayidcuenta as $idx => $cuentaIdForm) {
-                        if ((int) $cuentaIdForm === (int) $det->fkCuentaContable) {
-                            $montoCuenta += floatval($arraymonto[$idx] ?? 0);
-                        }
-                    }
-                }
-
-                if ($montoCuenta <= 0) {
-                    $montoCuenta = $this->evaluarFormula($det->formula ?? 'A', floatval($compra->total));
-                }
-
-                if ($montoCuenta > 0) {
-                    // Incrementar acumulador en arqueocaja (OG para egresos en efectivo, VD para ingresos)
-                    DB::table('arqueocaja')
-                        ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
-                        ->increment($columnaDestino, $montoCuenta);
-
-                    // Calcular saldo corrido real de la caja
-                    $ultimoSaldo = DB::table('caja')
-                        ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
-                        ->orderByDesc('id')
-                        ->value('saldo');
-
-                    $saldoBase  = ($ultimoSaldo !== null) ? floatval($ultimoSaldo) : floatval($turnoActivo->CEI);
-                    $montoSigno = $esSalida ? -abs($montoCuenta) : abs($montoCuenta);
-                    $nuevoSaldo = round($saldoBase + $montoSigno, 2);
-
-                    // Insertar movimiento en el Kardex de caja
-                    DB::table('caja')->insert([
-                        'tipo_movimiento' => 'COMPRA_' . $det->tipo_arqueo,
-                        'monto'           => $montoSigno,
-                        'saldo'           => $nuevoSaldo,
-                        'descripcion'     => "Pago Compra #{$compra->id} [{$naturalezaLinea} - {$det->tipo_arqueo}] - {$numero_comprobante}",
-                        'EstatusContable' => 'C',
-                        'idVenta'         => 0,
-                        'idCompra'        => $compra->id,
-                        'idArqueoCaja'    => $turnoActivo->idArqueoCaja,
-                        'idCaja'          => $turnoActivo->fkCaja,
-                        'EstatusArqueo'   => 'A',
-                        'fkTienda'        => $fkTienda,
-                        'fkBanco'         => 0,
-                        'fkOtro'          => 0,
-                        'created_at'      => now(),
-                        'updated_at'      => now(),
-                    ]);
-                }
+        // 8. Impacto unificado en Arqueo de Caja (Prioridad: Monto del Folio -> Fórmula)
+        $lineasContables = [];
+        if (!empty($arrayidcuenta) && is_array($arrayidcuenta)) {
+            foreach ($arrayidcuenta as $idx => $cuentaId) {
+            $lineasContables[] = [
+                'cuenta_id'   => $arrayidcuenta[$cont],
+                'naturaleza'  => $arraytipomovimiento[$cont],
+                'monto'       => $arraymonto[$cont],
+                'tipo_arqueo' => $arraytipo_arqueo[$cont] ?? null, // <--- Prioridad directa desde el folio
+            ];
             }
         }
 
+        if (empty($lineasContables)) {
+            $cuentasPlantilla = DB::table('detalle_comprobantes')
+                ->where('fkComprobante', $comprobante_id)
+                ->get();
+
+            foreach ($cuentasPlantilla as $cp) {
+                $lineasContables[] = [
+                    'cuenta_id'  => $cp->fkCuentaContable,
+                    'naturaleza' => $cp->Naturaleza,
+                    'monto'      => $this->evaluarFormula($cp->formula ?? 'A', floatval($compra->total)),
+                ];
+            }
+        }
+
+        \App\Services\ArqueoCajaService::procesarMovimientoContable(
+            $userId,
+            $fkTienda,
+            $comprobante_id,
+            $lineasContables,
+            'COMPRA',
+            0,
+            $compra->id,
+            "Compra #{$compra->id} - {$numero_comprobante}",
+            $folio->idFolio
+        );
+
         DB::commit();
 
-        // Respuesta limpia tanto para AJAX (fetch/jQuery) como para envío tradicional
         if ($request->ajax() || $request->wantsJson()) {
             return response()->json([
                 'success' => 'Compra registrada con éxito.'
@@ -535,7 +466,6 @@ public function store(StoreCompraRequest $request)
     }
 }
 
-
 // =========================================================================
 // PARTE 1: INICIALIZACIÓN, TRANSACCIÓN Y GESTIÓN DE PROVEEDOR (ÍNDICE 0)
 // =========================================================================
@@ -548,19 +478,18 @@ public function storeMasivoExcel(Request $request)
 
         DB::beginTransaction();
 
-        $fkTienda = session('user_fkTienda');
-        $idUsuario = session('user_fkUsuario');
+        $fkTienda  = session('user_fkTienda');
+        $idUsuario = auth()->id() ?? session('user_fkUsuario');
 
         // =========================================================================
         // PARTE 1: INDEXAR O CREAR EL PROVEEDOR RAÍZ
         // =========================================================================
         $proveedor_id = $request->proveedore_id;
-        $arrayNits = $request->get('array_proveedor_nit') ?? [];
-        $arrayNoms = $request->get('array_proveedor_nombre') ?? [];
-        
-$nombreProveedor = (!empty($arrayNoms) && is_array($arrayNoms)) ? trim($arrayNoms[0]) : (is_string($arrayNoms) ? trim($arrayNoms) : 'Proveedor Masivo');
-$numeroDocumento = (!empty($arrayNits) && is_array($arrayNits)) ? trim($arrayNits[0]) : (is_string($arrayNits) ? trim($arrayNits) : null);
-        
+        $arrayNits    = $request->get('array_proveedor_nit') ?? [];
+        $arrayNoms    = $request->get('array_proveedor_nombre') ?? [];
+
+        $nombreProveedor = (!empty($arrayNoms) && is_array($arrayNoms)) ? trim($arrayNoms[0]) : (is_string($arrayNoms) ? trim($arrayNoms) : 'Proveedor Masivo');
+        $numeroDocumento = (!empty($arrayNits) && is_array($arrayNits)) ? trim($arrayNits[0]) : (is_string($arrayNits) ? trim($arrayNits) : null);
 
         if (empty($proveedor_id) && !empty($numeroDocumento)) {
             $personaExistente = DB::table('personas')
@@ -572,8 +501,8 @@ $numeroDocumento = (!empty($arrayNits) && is_array($arrayNits)) ? trim($arrayNit
                     'razon_social'     => $nombreProveedor,
                     'direccion'        => $request->get('proveedor_direccion', 'Ciudad'),
                     'tipo_persona'     => 'Juridica',
-                    'estado'           => 1, 
-                    'documento_id'     => $request->get('documento_id', 1), 
+                    'estado'           => 1,
+                    'documento_id'     => $request->get('documento_id', 1),
                     'numero_documento' => $numeroDocumento,
                     'created_at'       => now(),
                     'updated_at'       => now()
@@ -601,15 +530,16 @@ $numeroDocumento = (!empty($arrayNits) && is_array($arrayNits)) ? trim($arrayNit
         if (empty($proveedor_id)) {
             throw new \Exception("No se pudo determinar o registrar un Proveedor válido con el NIT proporcionado.");
         }
-              // =========================================================================
-        // PARTE 2: BUCLE ITERADOR - CONTROL MULTITIENDA Y CATÁLOGOS
+
         // =========================================================================
-        $arrayCodigos      = array_values($request->get('array_codigo') ?? []);
-        $arrayNombres      = array_values($request->get('array_nombre') ?? []);
-        $arrayMarcasTxt    = array_values($request->get('array_marca_nombre') ?? []);
-        $arrayPresentasTxt = array_values($request->get('array_presentacion_nombre') ?? []);
-        $arrayCategoriasTxt= array_values($request->get('array_categoria_nombre') ?? []); 
-        $arrayPerecedero   = array_values($request->get('array_perecedero') ?? []);
+        // PARTE 2: BUCLE ITERADOR - CONTROL MULTITIENDA, CATÁLOGOS Y LOTE ÚNICO
+        // =========================================================================
+        $arrayCodigos          = array_values($request->get('array_codigo') ?? []);
+        $arrayNombres          = array_values($request->get('array_nombre') ?? []);
+        $arrayMarcasTxt        = array_values($request->get('array_marca_nombre') ?? []);
+        $arrayPresentasTxt     = array_values($request->get('array_presentacion_nombre') ?? []);
+        $arrayCategoriasTxt    = array_values($request->get('array_categoria_nombre') ?? []);
+        $arrayPerecedero       = array_values($request->get('array_perecedero') ?? []);
 
         $arrayCantidad         = array_values($request->get('arraycantidad') ?? []);
         $arrayPrecioCompra     = array_values($request->get('arraypreciocompra') ?? []);
@@ -617,247 +547,254 @@ $numeroDocumento = (!empty($arrayNits) && is_array($arrayNits)) ? trim($arrayNit
         $arraysubiva           = array_values($request->get('arraysubiva') ?? []);
         $arrayFechaVencimiento = array_values($request->get('arrayfecha_vencimiento') ?? []);
 
-        $mapaIdsProductos = [];
-        $subtotalAcumuladoGlobal = 0; // Guardará la suma de CANTIDAD * PRECIO_COMPRA
+        $subtotalAcumuladoGlobal = 0;
+        $lotesPorActualizar      = [];
 
-// 1. Crear el encabezado de la compra antes del ciclo para obtener su ID
-$compra = Compra::create([
-    'fkTienda'           => $fkTienda,
-    'proveedore_id'      => $idProveedorFinal ?? null, // Corregido según tus columnas
-    'numero_comprobante' => 'MASIVA-' . time(),        
-    'fecha_hora'         => now(), 
-    'total'              => 0,                         
-    'impuesto'           => 0, 
-    'estado'             => 2,
-    'fkUserCreate'       => $idUsuario, 
-    'fkUserCC'           => $idUsuario,
-]);
-// Inicializamos la posición tal como lo haces en tu otra función.
-$posicion = 1; 
+        // Crear encabezado de compra con el proveedor ya resuelto
+        $compra = Compra::create([
+            'fkTienda'           => $fkTienda,
+            'proveedore_id'      => $proveedor_id,
+            'numero_comprobante' => 'MASIVA-' . time(),
+            'fecha_hora'         => now(),
+            'total'              => 0,
+            'impuesto'           => 0,
+            'estado'             => 2,
+            'fkUserCreate'       => $idUsuario,
+            'fkUserCC'           => $idUsuario,
+        ]);
 
-foreach ($arrayCodigos as $index => $codigoFilaRaw) {
-    // 1. Extraer los datos de forma segura (Previene error de arrays/strings)
-    $codigoFila = is_array($codigoFilaRaw) ? trim(head($codigoFilaRaw)) : trim($codigoFilaRaw);
-    
-    $cantFilaRaw = $arrayCantidad[$index] ?? 0;
-    $cantFila = is_array($cantFilaRaw) ? intval(head($cantFilaRaw)) : intval($cantFilaRaw);
-    
-    $precFilaRaw = $arrayPrecioCompra[$index] ?? 0;
-    $precFila = is_array($precFilaRaw) ? floatval(head($precFilaRaw)) : floatval($precFilaRaw);
-    
-    $nombreFilaRaw = $arrayNombres[$index] ?? 'Producto Sin Nombre';
-    $nombreFila = is_array($nombreFilaRaw) ? trim(head($nombreFilaRaw)) : trim($nombreFilaRaw);
-    
-    // Asumimos un precio de venta o impuesto por defecto si no vienen en la carga masiva
-    $precioVentaFila = isset($arrayPrecioVenta[$index]) ? floatval(is_array($arrayPrecioVenta[$index]) ? head($arrayPrecioVenta[$index]) : $arrayPrecioVenta[$index]) : ($precFila * 1.30); 
-    $impuestoFila = isset($arrayImpuesto[$index]) ? floatval(is_array($arrayImpuesto[$index]) ? head($arrayImpuesto[$index]) : $arrayImpuesto[$index]) : 0;
-
-    $subtotalAcumuladoGlobal += ($cantFila * $precFila);
-    
-    // 2. Solución para productos sin código (SG o Vacíos)
-    if (strcasecmp($codigoFila, 'SG') === 0 || empty($codigoFila)) {
-        $productoExistentePorNombre = DB::table('productos')
-            ->where('nombre', $nombreFila)
-            ->where('fkTienda', $fkTienda)
+        $centro = Centro::join('tienda', 'centro.id', '=', 'tienda.fkCentro')
+            ->where('tienda.idTienda', $fkTienda)
+            ->select('centro.*', 'tienda.nombre as nombre_tienda')
             ->first();
 
-        if ($productoExistentePorNombre) {
-            $codigoFila = $productoExistentePorNombre->codigo;
-        } else {
-            $existeCodigo = true;
-            $intentos = 0;
-            while ($existeCodigo && $intentos < 100) {
-                $intentos++;
-                $seed = str_replace('.', '', microtime(true)) . $index;
-                $base = str_pad("20" . substr($seed, -10), 12, "0", STR_PAD_RIGHT);
-                $suma = 0;
-                for ($i = 0; $i < 12; $i++) {
-                    $suma += ($i % 2 === 0) ? (int)$base[$i] : (int)$base[$i] * 3;
+        $posicion = 1;
+
+        foreach ($arrayCodigos as $index => $codigoFilaRaw) {
+            $codigoFila = is_array($codigoFilaRaw) ? trim(head($codigoFilaRaw)) : trim($codigoFilaRaw);
+
+            $cantFilaRaw = $arrayCantidad[$index] ?? 0;
+            $cantFila    = is_array($cantFilaRaw) ? intval(head($cantFilaRaw)) : intval($cantFilaRaw);
+            if ($cantFila <= 0) continue;
+
+            $precFilaRaw = $arrayPrecioCompra[$index] ?? 0;
+            $precFila    = is_array($precFilaRaw) ? floatval(head($precFilaRaw)) : floatval($precFilaRaw);
+
+            $nombreFilaRaw = $arrayNombres[$index] ?? 'Producto Sin Nombre';
+            $nombreFila    = is_array($nombreFilaRaw) ? trim(head($nombreFilaRaw)) : trim($nombreFilaRaw);
+
+            $precioVentaFila = isset($arrayPrecioVenta[$index])
+                ? floatval(is_array($arrayPrecioVenta[$index]) ? head($arrayPrecioVenta[$index]) : $arrayPrecioVenta[$index])
+                : ($precFila * 1.30);
+
+            $impuestoFila = isset($arraysubiva[$index])
+                ? floatval(is_array($arraysubiva[$index]) ? head($arraysubiva[$index]) : $arraysubiva[$index])
+                : 0;
+
+            $esPerecedero = intval(is_array($arrayPerecedero[$index] ?? 0) ? head($arrayPerecedero[$index]) : ($arrayPerecedero[$index] ?? 0));
+
+            $subtotalAcumuladoGlobal += ($cantFila * $precFila);
+
+            // Generar EAN-13 único si viene SG o vacío
+            if (strcasecmp($codigoFila, 'SG') === 0 || empty($codigoFila)) {
+                $productoExistentePorNombre = DB::table('productos')
+                    ->where('nombre', $nombreFila)
+                    ->where('fkTienda', $fkTienda)
+                    ->first();
+
+                if ($productoExistentePorNombre && !empty($productoExistentePorNombre->codigo)) {
+                    $codigoFila = $productoExistentePorNombre->codigo;
+                } else {
+                    $existeCodigo = true;
+                    $intentos = 0;
+                    while ($existeCodigo && $intentos < 100) {
+                        $intentos++;
+                        $seed = str_replace('.', '', microtime(true)) . $index;
+                        $base = str_pad("20" . substr($seed, -10), 12, "0", STR_PAD_RIGHT);
+                        $suma = 0;
+                        for ($i = 0; $i < 12; $i++) {
+                            $suma += ($i % 2 === 0) ? (int)$base[$i] : (int)$base[$i] * 3;
+                        }
+                        $codigoFila = $base . ((10 - ($suma % 10)) % 10);
+                        $existeCodigo = DB::table('productos')->where('codigo', $codigoFila)->exists();
+                    }
                 }
-                $codigoFila = $base . ((10 - ($suma % 10)) % 10);
-                $existeCodigo = DB::table('productos')->where('codigo', $codigoFila)->exists();
             }
-        }
-    }
 
-    // 3. Buscar existencia en la Base de Datos
-    $productoEnTiendaActual = DB::table('productos')->where('codigo', $codigoFila)->where('fkTienda', $fkTienda)->first();
-    $productoEnOtraTienda   = DB::table('productos')->where('codigo', $codigoFila)->first();
+            // Buscar producto en la tienda actual
+            $productoEnTiendaActual = DB::table('productos')
+                ->where('codigo', $codigoFila)
+                ->where('fkTienda', $fkTienda)
+                ->first();
 
-    // Determinar ID del producto (Existente o Nuevo)
-    if ($productoEnTiendaActual) {
-        $idProductoFinal = $productoEnTiendaActual->id;
-    } elseif ($productoEnOtraTienda) {
-        $idProductoFinal = $productoEnOtraTienda->id;
-    } else {
-        // NO EXISTE: Resolver catálogos e insertar nuevo producto
-        
-        $marcaNombre = trim(is_array($arrayMarcasTxt[$index] ?? 'Generico') ? head($arrayMarcasTxt[$index]) : ($arrayMarcasTxt[$index] ?? 'Generico'));
-        $marcaExistente = DB::table('marcas')
-            ->join('caracteristicas', 'marcas.caracteristica_id', '=', 'caracteristicas.id')
-            ->where('caracteristicas.nombre', $marcaNombre)->select('marcas.id')->first();
-        $idMarcaFinal = $marcaExistente ? $marcaExistente->id : DB::table('marcas')->insertGetId(['caracteristica_id' => DB::table('caracteristicas')->insertGetId(['nombre' => $marcaNombre, 'created_at' => now(), 'updated_at' => now()]), 'created_at' => now(), 'updated_at' => now()]);
+            $fechaVencRaw = trim(is_array($arrayFechaVencimiento[$index] ?? '') ? head($arrayFechaVencimiento[$index]) : ($arrayFechaVencimiento[$index] ?? ''));
+            $fechaVencimientoMySQL = (!empty($fechaVencRaw) && strtoupper($fechaVencRaw) !== 'N/A')
+                ? date('Y-m-d', strtotime(str_replace('/', '-', $fechaVencRaw)))
+                : null;
 
-        $presentacionNombre = trim(is_array($arrayPresentasTxt[$index] ?? 'Generico') ? head($arrayPresentasTxt[$index]) : ($arrayPresentasTxt[$index] ?? 'Generico'));
-        $presentacionExistente = DB::table('presentaciones')
-            ->join('caracteristicas', 'presentaciones.caracteristica_id', '=', 'caracteristicas.id')
-            ->where('caracteristicas.nombre', $presentacionNombre)->select('presentaciones.id')->first();
-        $idPresentacionFinal = $presentacionExistente ? $presentacionExistente->id : DB::table('presentaciones')->insertGetId(['caracteristica_id' => DB::table('caracteristicas')->insertGetId(['nombre' => $presentacionNombre, 'created_at' => now(), 'updated_at' => now()]), 'created_at' => now(), 'updated_at' => now()]);
+            if ($productoEnTiendaActual) {
+                $idProductoFinal = $productoEnTiendaActual->id;
+                // Asegurar que tenga código válido y precio base actualizado para posmobile
+                DB::table('productos')->where('id', $idProductoFinal)->update([
+                    'codigo'      => $productoEnTiendaActual->codigo ?: $codigoFila,
+                    'precio_base' => $precFila,
+                    'estado'      => 1,
+                    'updated_at'  => now()
+                ]);
+            } else {
+                // Crear catálogos e insertar producto nuevo vinculado a $fkTienda
+                $marcaNombre = trim(is_array($arrayMarcasTxt[$index] ?? 'Generico') ? head($arrayMarcasTxt[$index]) : ($arrayMarcasTxt[$index] ?? 'Generico'));
+                $marcaExistente = DB::table('marcas')
+                    ->join('caracteristicas', 'marcas.caracteristica_id', '=', 'caracteristicas.id')
+                    ->where('caracteristicas.nombre', $marcaNombre)->select('marcas.id')->first();
+                $idMarcaFinal = $marcaExistente ? $marcaExistente->id : DB::table('marcas')->insertGetId(['caracteristica_id' => DB::table('caracteristicas')->insertGetId(['nombre' => $marcaNombre, 'created_at' => now(), 'updated_at' => now()]), 'created_at' => now(), 'updated_at' => now()]);
 
-        $categoriaNombre = trim(is_array($arrayCategoriasTxt[$index] ?? 'General') ? head($arrayCategoriasTxt[$index]) : ($arrayCategoriasTxt[$index] ?? 'General'));
-        $categoriaExistente = DB::table('categorias')
-            ->join('caracteristicas', 'categorias.caracteristica_id', '=', 'caracteristicas.id')
-            ->where('caracteristicas.nombre', $categoriaNombre)->select('categorias.id')->first();
-        $idCategoriaFinal = $categoriaExistente ? $categoriaExistente->id : DB::table('categorias')->insertGetId(['caracteristica_id' => DB::table('caracteristicas')->insertGetId(['nombre' => $categoriaNombre, 'created_at' => now(), 'updated_at' => now()]), 'created_at' => now(), 'updated_at' => now()]);
+                $presentacionNombre = trim(is_array($arrayPresentasTxt[$index] ?? 'Generico') ? head($arrayPresentasTxt[$index]) : ($arrayPresentasTxt[$index] ?? 'Generico'));
+                $presentacionExistente = DB::table('presentaciones')
+                    ->join('caracteristicas', 'presentaciones.caracteristica_id', '=', 'caracteristicas.id')
+                    ->where('caracteristicas.nombre', $presentacionNombre)->select('presentaciones.id')->first();
+                $idPresentacionFinal = $presentacionExistente ? $presentacionExistente->id : DB::table('presentaciones')->insertGetId(['caracteristica_id' => DB::table('caracteristicas')->insertGetId(['nombre' => $presentacionNombre, 'created_at' => now(), 'updated_at' => now()]), 'created_at' => now(), 'updated_at' => now()]);
 
-        $fechaVencRaw = trim(is_array($arrayFechaVencimiento[$index] ?? '') ? head($arrayFechaVencimiento[$index]) : ($arrayFechaVencimiento[$index] ?? ''));
-        $fechaVencimientoMySQL = (!empty($fechaVencRaw) && $fechaVencRaw !== 'N/A') 
-            ? date('Y-m-d', strtotime(str_replace('/', '-', $fechaVencRaw))) 
-            : null;
+                $categoriaNombre = trim(is_array($arrayCategoriasTxt[$index] ?? 'General') ? head($arrayCategoriasTxt[$index]) : ($arrayCategoriasTxt[$index] ?? 'General'));
+                $categoriaExistente = DB::table('categorias')
+                    ->join('caracteristicas', 'categorias.caracteristica_id', '=', 'caracteristicas.id')
+                    ->where('caracteristicas.nombre', $categoriaNombre)->select('categorias.id')->first();
+                $idCategoriaFinal = $categoriaExistente ? $categoriaExistente->id : DB::table('categorias')->insertGetId(['caracteristica_id' => DB::table('caracteristicas')->insertGetId(['nombre' => $categoriaNombre, 'created_at' => now(), 'updated_at' => now()]), 'created_at' => now(), 'updated_at' => now()]);
 
-        $idProductoFinal = DB::table('productos')->insertGetId([
-            'codigo'            => $codigoFila, 
-            'nombre'            => $nombreFila, 
-            'precio_base'       => $precFila,
-            'stock'             => 0, // Inicia en 0, tus triggers o flujos le sumarán stock
-            'descripcion'       => $nombreFila, 
-            'fecha_vencimiento' => $fechaVencimientoMySQL,
-            'estado'            => 1, 
-            'marca_id'          => $idMarcaFinal, 
-            'presentacione_id'  => $idPresentacionFinal,
-            'perecedero'        => is_array($arrayPerecedero[$index] ?? 0) ? head($arrayPerecedero[$index]) : ($arrayPerecedero[$index] ?? 0), 
-            'stock_minimo'      => 5, 
-            'fkTienda'          => $fkTienda, 
-            'created_at'        => now(), 
-            'updated_at'        => now()
-        ]);
+                $idProductoFinal = DB::table('productos')->insertGetId([
+                    'codigo'            => $codigoFila,
+                    'nombre'            => $nombreFila,
+                    'precio_base'       => $precFila,
+                    'stock'             => 0,
+                    'descripcion'       => $nombreFila,
+                    'fecha_vencimiento' => $fechaVencimientoMySQL,
+                    'estado'            => 1,
+                    'marca_id'          => $idMarcaFinal,
+                    'presentacione_id'  => $idPresentacionFinal,
+                    'perecedero'        => $esPerecedero,
+                    'stock_minimo'      => 5,
+                    'fkTienda'          => $fkTienda,
+                    'created_at'        => now(),
+                    'updated_at'        => now()
+                ]);
 
-        if ($idCategoriaFinal) {
-            DB::table('categoria_producto')->insert([
-                'producto_id'  => $idProductoFinal, 
-                'categoria_id' => $idCategoriaFinal, 
-                'created_at'   => now(), 
-                'updated_at'   => now()
+                if ($idCategoriaFinal) {
+                    DB::table('categoria_producto')->insert([
+                        'producto_id'  => $idProductoFinal,
+                        'categoria_id' => $idCategoriaFinal,
+                        'created_at'   => now(),
+                        'updated_at'   => now()
+                    ]);
+                }
+            }
+
+            // Crear Lote ÚNICO (sin duplicar en Parte 4) si tiene fecha de vencimiento válida
+            $idLoteGenerado = null;
+            if (!empty($fechaVencimientoMySQL)) {
+                $fechaFormateada = date('Ymd', strtotime($fechaVencimientoMySQL));
+                $numeroLote = 'L-' . $fechaFormateada . '.' . $compra->id . '.' . $posicion;
+
+                $idLoteGenerado = DB::table('lotesalarma')->insertGetId([
+                    'producto_id'       => $idProductoFinal,
+                    'numero_lote'       => $numeroLote,
+                    'cantidad'          => $cantFila,
+                    'fecha_vencimiento' => $fechaVencimientoMySQL,
+                    'fkTienda'          => $fkTienda,
+                    'compra_id'         => $compra->id,
+                    'notificado'        => 0,
+                    'created_at'        => now(),
+                    'updated_at'        => now()
+                ]);
+
+                $lotesPorActualizar[] = [
+                    'id'       => $idLoteGenerado,
+                    'cantidad' => $cantFila
+                ];
+            }
+
+            // Attach en compra_producto (alimenta precio_venta en posmobile y dispara triggers de stock)
+            $compra->productos()->attach([
+                $idProductoFinal => [
+                    'cantidad'      => $cantFila,
+                    'precio_compra' => $precFila,
+                    'precio_venta'  => $precioVentaFila,
+                    'impuesto'      => $impuestoFila,
+                    'fkTienda'      => $fkTienda,
+                    'fkLote'        => $idLoteGenerado,
+                    'Naturaleza'    => 'D',
+                    'Estado'        => 'I'
+                ]
             ]);
+
+            // Registro en Kardex (clase 101 -> alimenta vista_stock_contable en posmobile)
+            MovimientoMateriales::create([
+                'fkTienda'              => $fkTienda,
+                'fkMateriales'          => $idProductoFinal,
+                'fkLotes'               => $idLoteGenerado,
+                'clase_movimiento'      => '101',
+                'tipo_movimiento'       => 'COMPRA',
+                'cantidad'              => $cantFila,
+                'documento_material'    => 'COM-' . $compra->numero_comprobante,
+                'referencia'            => "Comp ID: ||{$compra->id}||",
+                'fecha_contabilizacion' => now(),
+                'centro'                => session('centro') ?? ($centro->codigo ?? 'N/A'),
+                'almacen'               => session('centro') ?? ($centro->codigo ?? 'N/A'),
+                'origen_uso'            => 'compra_nacional',
+                'unidad_medida_base'    => 'PZA',
+                'posicion_documento'    => $posicion
+            ]);
+
+            $posicion++;
         }
-    }
-
-    // Guardamos en tu mapa de IDs original
-    $mapaIdsProductos[$index] = $idProductoFinal;
-
-    // 4. LÓGICA DE LOTES (Copiada exactamente de tu otra función)
-    $idLoteGenerado = null;
-    $fechaFilaRaw = is_array($arrayFechaVencimiento[$index] ?? '') ? head($arrayFechaVencimiento[$index]) : ($arrayFechaVencimiento[$index] ?? '');
-    
-    if ($fechaFilaRaw != 'N/A' && !empty($fechaFilaRaw)) {
-        $fechaFormateada = date('Ymd', strtotime(str_replace('/', '-', $fechaFilaRaw)));
-        $numeroLote = 'L-' . $fechaFormateada . '.' . $compra->id . '.' . $posicion;
-
-        $idLoteGenerado = DB::table('lotesalarma')->insertGetId([
-            'producto_id'       => $idProductoFinal,
-            'numero_lote'       => $numeroLote,
-            'cantidad'          => $cantFila, 
-            'fecha_vencimiento' => date('Y-m-d', strtotime(str_replace('/', '-', $fechaFilaRaw))),
-            'fkTienda'          => $fkTienda,
-            'compra_id'         => $compra->id,
-            'notificado'        => 0,
-            'created_at'        => now(),
-            'updated_at'        => now()
-        ]);
-
-        $lotesPorActualizar[] = [
-            'id'       => $idLoteGenerado,
-            'cantidad' => $cantFila
-        ];
-    }
-
-    // 5. ATTACH PIVOTE (Dispara tus triggers contables de la compra)
-    $compra->productos()->attach([
-        $idProductoFinal => [
-            'cantidad'      => $cantFila,
-            'precio_compra' => $precFila,
-            'precio_venta'  => $precioVentaFila,
-            'impuesto'      => $impuestoFila,
-            'fkTienda'      => $fkTienda,
-            'fkLote'        => $idLoteGenerado,
-            'Naturaleza'    => 'D',
-            'Estado'        => 'I'
-        ]
-    ]);
-
-    // 6. RESOLVER CENTRO LOGÍSTICO Y ALMACÉN
-    $centro = Centro::join('tienda', 'centro.id', '=', 'tienda.fkCentro')
-        ->where('tienda.idTienda', session('user_fkTienda'))
-        ->select('centro.*', 'tienda.nombre as nombre_tienda')
-        ->first();
-
-    // 7. REGISTRO EN KARDEX (Usando tu Eloquent MovimientoMateriales)
-    MovimientoMateriales::create([
-        'fkTienda'              => $fkTienda,
-        'fkMateriales'          => $idProductoFinal,
-        'fkLotes'               => $idLoteGenerado,
-        'clase_movimiento'      => '101',
-        'tipo_movimiento'       => 'COMPRA',
-        'cantidad'              => $cantFila,
-        'documento_material'    => 'COM-' . $compra->numero_comprobante,
-        'referencia'            => "Comp ID: ||{$compra->id}||",
-        'fecha_contabilizacion' => now(),
-        'centro'                => session('centro') ?? ($centro->codigo ?? 'N/A'),
-        'almacen'               => session('centro') ?? ($centro->codigo ?? 'N/A'),
-        'origen_uso'            => 'compra_nacional',
-        'unidad_medida_base'    => 'PZA',
-        'posicion_documento'    => $posicion
-    ]);
-
-    $posicion++; 
-}
-              // =========================================================================
-        // PARTE 3: CABECERA DE LA COMPRA Y FOLIO CONTABLE AUTOMÁTICO
         // =========================================================================
-        // Buscar el comprobante activo por ClaveVista 'DC', si no existe, toma el primero que encuentre
+        // PARTE 3: CABECERA DE LA COMPRA, FOLIO CONTABLE Y ARQUEO DE CAJA
+        // =========================================================================
         $comprobante = DB::table('comprobantes')
+            ->where('fkTienda', $fkTienda)
             ->where('estado', 1)
             ->where('ClaveVista', 'DC')
-            ->first() ?? DB::table('comprobantes')->where('estado', 1)->first();
+            ->first() ?? DB::table('comprobantes')->where('estado', 1)->where('ClaveVista', 'DC')->first();
 
         if (!$comprobante) {
-            throw new \Exception("Error Crítico: No se encontró ningún comprobante parametrizado o activo en el sistema.");
+            throw new \Exception("Error Crítico: No se encontró ningún comprobante parametrizado o activo para Compras (DC).");
         }
 
-        $comprobante_id = $comprobante->id;
-        $tipofolio = 'C'; 
+        $comprobante_id     = $comprobante->id;
+        $tipofolio          = 'C';
         $numero_comprobante = $request->numero_comprobante;
 
         if ($numero_comprobante == 0 || empty($numero_comprobante)) {
-            $ultimoNumero = DB::table('compras')->where('fkTienda', $fkTienda)->lockForUpdate()->count('numero_comprobante');
-            $correlativo = $ultimoNumero ? $ultimoNumero + 1 : 1;
+            $ultimoNumero       = DB::table('compras')->where('fkTienda', $fkTienda)->lockForUpdate()->count('numero_comprobante');
+            $correlativo        = $ultimoNumero ? $ultimoNumero + 1 : 1;
             $numero_comprobante = $correlativo . $tipofolio . $comprobante->ClaveVista . $comprobante->id;
         }
 
-        // INTEGRACIÓN DE FÓRMULA 1: Calcular IVA global de la cabecera usando tu motor matemático
         $formulaCabecera = $comprobante->formula ?? null;
-        $impuestotal = $this->evaluarFormula($formulaCabecera, $subtotalAcumuladoGlobal);
+        $impuestotal     = $this->evaluarFormula($formulaCabecera, $subtotalAcumuladoGlobal);
 
- 
-$compra->update([
-    'fecha_hora'         => $request->get('fecha_hora', now()),
-    'impuesto'           => $impuestotal,
-    'numero_comprobante' => $numero_comprobante,
-    'total'              => $subtotalAcumuladoGlobal + $impuestotal,
-    'estado'             => 2, 
-    'fkUserCreate'       => $idUsuario,
-    'fkUserCC'          => $idUsuario,
-    'comprobante_id'     => $comprobante_id,
-    'proveedore_id'      => $proveedor_id, 
-    'fkTienda'           => $fkTienda,    
-    'updated_at'         => now()
-]);
+        $compra->update([
+            'fecha_hora'         => $request->get('fecha_hora', now()),
+            'impuesto'           => $impuestotal,
+            'numero_comprobante' => $numero_comprobante,
+            'total'              => $subtotalAcumuladoGlobal + $impuestotal,
+            'estado'             => 2,
+            'fkUserCreate'       => $idUsuario,
+            'fkUserCC'           => $idUsuario,
+            'comprobante_id'     => $comprobante_id,
+            'proveedore_id'      => $proveedor_id,
+            'fkTienda'           => $fkTienda,
+            'updated_at'         => now()
+        ]);
 
-// Si necesitas el ID para los pasos siguientes, simplemente usas:
-$compraId = $compra->id;
+        // Sincronizar documento_material en Kardex con el numero_comprobante definitivo
+        DB::table('movimiento_materiales')
+            ->where('referencia', "Comp ID: ||{$compra->id}||")
+            ->update(['documento_material' => 'COM-' . $numero_comprobante]);
+
+        $compraId = $compra->id;
 
         $folioId = DB::table('Folio')->insertGetId([
-            'descripcion'          => 'Compra masiva n.' . $compraId . ' mediante comprobante ' . ($comprobante->defauldoc ?? 'Asiento de Compra'),
+            'descripcion'          => 'Compra masiva n.' . $compraId . ' mediante comprobante ' . ($comprobante->tipo_comprobante ?? 'Asiento de Compra'),
             'cabecera'             => 'Asiento de Compra Masiva Automatizado (DC)',
             'EstatusContable'      => 'C',
             'TipoFolio'            => $tipofolio,
@@ -865,122 +802,74 @@ $compraId = $compra->id;
             'fkUsuario'            => $idUsuario,
             'fkComprobante'        => $comprobante_id,
             'idOrigen'             => $compraId,
-            'TipoMovimiento'       => 'A',
+            'TipoMovimiento'       => 'C',
             'fkTienda'             => $fkTienda,
             'created_at'           => now(),
             'updated_at'           => now()
         ]);
 
-// INTEGRACIÓN DE FÓRMULA 2: Procesar los movimientos contables del detalle del comprobante
-$detallesComprobante = DB::table('detalle_comprobantes')->where('fkComprobante', $comprobante_id)->get();
-$lineasContables = []; // <--- 1. Inicializamos el acumulador ANTES del foreach
+        // Procesar movimientos contables del detalle del comprobante
+        $detallesComprobante = DB::table('detalle_comprobantes')->where('fkComprobante', $comprobante_id)->get();
+        $lineasContables = [];
 
-foreach ($detallesComprobante as $reglaContable) {
-    
-    // Evaluar la fórmula contable específica de la cuenta o recurrir a su valor mínimo de respaldo
-    $montoContableFinal = $this->evaluarFormula($reglaContable->formula, $subtotalAcumuladoGlobal);
-    if ($montoContableFinal <= 0) {
-        $montoContableFinal = floatval($reglaContable->valorminimo ?? 0);
-    }
-
-    DB::table('DetalleFolio')->insert([
-        'Monto'             => $montoContableFinal,
-        'Naturaleza'        => $reglaContable->Naturaleza, 
-        'fkCuenetaContable' => $reglaContable->fkCuentaContable,
-        'fkUsuario'         => $idUsuario,
-        'fkTienda'          => $fkTienda,
-        'fkFolio'           => $folioId,
-        'created_at'        => now(),
-        'updated_at'        => now()
-    ]);
-
-    // <--- 2. Guardamos la línea contabilizada DENTRO del foreach
-    $lineasContables[] = [
-        'cuenta_id'  => $reglaContable->fkCuentaContable,
-        'naturaleza' => $reglaContable->Naturaleza,
-        'monto'      => $montoContableFinal,
-    ];
-}
-
-// <--- 3. Llamamos al servicio de caja inmediatamente DESPUÉS de cerrar el foreach
-    ArqueoCajaService::procesarMovimientoContable(
-    session('user_fkUsuario'),
-    $fkTienda,
-    $comprobante_id,
-    $lineasContables,
-    'COMPRA',
-    0,
-    $compraId,
-    "Compra #{$compraId} - {$numero_comprobante}",
-    $folioId
-);
-
-             // =========================================================================
-        // PARTE 4: CONSOLIDACIÓN DE INVENTARIO, LOTES Y CONFIRMACIÓN FINAL
-        // =========================================================================
-        $productosConsolidados = [];
-
-        foreach ($mapaIdsProductos as $index => $idRealProducto) {
-            $cantidadItems = isset($arrayCantidad[$index]) ? intval($arrayCantidad[$index]) : 0;
-            if ($idRealProducto <= 0 || $cantidadItems <= 0) continue;
-
-            $fechaVenc = !empty($arrayFechaVencimiento[$index]) ? $arrayFechaVencimiento[$index] : 'N/A';
-            $pCompra   = number_format(floatval($arrayPrecioCompra[$index] ?? 0), 4, '.', ''); 
-            $pVenta    = number_format(floatval($arrayPrecioVenta[$index] ?? 0), 4, '.', '');
-
-            // Solución Estricta: Se concatena el $index para evitar que filas del Excel se solapen erróneamente en el array
-            $key = $idRealProducto . '_row' . $index . '_' . $fechaVenc . '_' . $pCompra . '_' . $pVenta;
-
-            if (!isset($productosConsolidados[$key])) {
-                $productosConsolidados[$key] = [
-                    'id'            => $idRealProducto, 
-                    'cantidad'      => 0, 
-                    'precio_compra' => floatval($pCompra),
-                    'precio_venta'  => floatval($pVenta), 
-                    'impuesto'      => 0, 
-                    'fecha'         => $fechaVenc, 
-                    'perecedero'    => $arrayPerecedero[$index] ?? 0
-                ];
+        foreach ($detallesComprobante as $reglaContable) {
+            $montoContableFinal = $this->evaluarFormula($reglaContable->formula, $subtotalAcumuladoGlobal + $impuestotal);
+            if ($montoContableFinal <= 0) {
+                $montoContableFinal = floatval($reglaContable->valorminimo ?? 0);
             }
-            $productosConsolidados[$key]['cantidad'] += $cantidadItems;
-            $productosConsolidados[$key]['impuesto'] += floatval($arraysubiva[$index] ?? 0);
+
+            DB::table('DetalleFolio')->insert([
+                'Monto'             => $montoContableFinal,
+                'Naturaleza'        => $reglaContable->Naturaleza,
+                'fkCuenetaContable' => $reglaContable->fkCuentaContable,
+                'fkUsuario'         => $idUsuario,
+                'fkTienda'          => $fkTienda,
+                'fkFolio'           => $folioId,
+                'created_at'        => now(),
+                'updated_at'        => now()
+            ]);
+
+            $lineasContables[] = [
+                'cuenta_id'  => $reglaContable->fkCuentaContable,
+                'naturaleza' => $reglaContable->Naturaleza,
+                'monto'      => $montoContableFinal,
+            ];
         }
 
-        $posicionLote = 1;
-        foreach ($productosConsolidados as $item) {
-            $idLoteGenerado = null;
+        // Impacto unificado en Arqueo de Caja (si el usuario tiene turno activo)
+        \App\Services\ArqueoCajaService::procesarMovimientoContable(
+            (int) $idUsuario,
+            (int) $fkTienda,
+            (int) $comprobante_id,
+            $lineasContables,
+            'COMPRA',
+            0,
+            (int) $compraId,
+            "Compra Masiva #{$compraId} - {$numero_comprobante}",
+            (int) $folioId
+        );
 
-            if (($item['perecedero'] == 1 || $item['fecha'] != 'N/A') && !empty($item['fecha'])) {
-                $fechaLoteFormateada = date('Y-m-d', strtotime(str_replace('/', '-', $item['fecha'])));
-                $prefijoFecha = date('Ymd', strtotime($fechaLoteFormateada));
-                
-                $idLoteGenerado = DB::table('lotesalarma')->insertGetId([
-                    'compra_id'         => $compraId,
-                    'fkTienda'          => $fkTienda,
-                    'producto_id'       => $item['id'],
-                    'numero_lote'       => 'L-' . $prefijoFecha . '.' . $compraId . '.' . $posicionLote,
-                    'cantidad'          => $item['cantidad'],
-                    'fecha_vencimiento' => $fechaLoteFormateada,
-                    'notificado'        => 0,
-                    'created_at'        => now(),
-                    'updated_at'        => now()
-                ]);
-                $posicionLote++;
-            }
-
-
-            DB::table('productos')->where('id', $item['id'])->increment('stock', $item['cantidad'], [
-                'precio_base' => $item['precio_compra'],
-                'updated_at'  => now()
-            ]);
+        // =========================================================================
+        // PARTE 4: BLINDAJE POST-TRIGGERS EN LOTES (SIN DUPLICAR STOCK NI LOTES)
+        // =========================================================================
+        foreach ($lotesPorActualizar as $loteUpdate) {
+            DB::table('lotesalarma')
+                ->where('id', $loteUpdate['id'])
+                ->update(['cantidad' => $loteUpdate['cantidad']]);
         }
 
         DB::commit();
-        return response()->json(['status' => 'success', 'message' => 'Lote completo de productos procesado e impuestos calculados con éxito.'], 200);
+        return response()->json([
+            'status'  => 'success',
+            'message' => 'Lote completo de productos procesado, contabilizado y disponible en escritorio y móvil.'
+        ], 200);
 
     } catch (\Exception $e) {
         DB::rollBack();
-        return response()->json(['status' => 'error', 'message' => 'Fallo en inserción masiva: ' . $e->getMessage()], 500);
+        return response()->json([
+            'status'  => 'error',
+            'message' => 'Fallo en inserción masiva: ' . $e->getMessage()
+        ], 500);
     }
 }
 
@@ -1656,15 +1545,14 @@ public function mostrarDetallesScanner($SKU)
     return response()->json($producto);
 }
 
+public function destroy(string $id)
+{
+    DB::transaction(function () use ($id) {
+        Compra::where('id', $id)->update(['estado' => 0]);
+        \App\Services\ArqueoCajaService::revertirMovimiento(0, (int) $id);
+    });
 
+    return redirect()->route('compras.index')->with('success', 'Compra eliminada y caja actualizada');
+}
 
-    public function destroy(string $id)
-    {
-        Compra::where('id',$id)
-        ->update([
-            'estado' => 0
-        ]);
-
-        return redirect()->route('compras.index')->with('success','Compra eliminada');
-    }
 }

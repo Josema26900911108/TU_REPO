@@ -2505,17 +2505,39 @@ $(document).on('change', 'input[name="TipoFolio"]', function() {
     // =========================================================================
     // ESCENARIO F: MODO LIBRE (CREACIÓN DINÁMICA DE CUENTAS EN CALIENTE)
     // =========================================================================
-    else if (tipoFolioSeleccionado === "F") {
-        if (contenedor) {
-            const nuevoDiv = crearNuevoDiv();
-            contenedor.appendChild(nuevoDiv);
-            
-            // Usar la alternativa val visual en lugar de refrescar masivamente para que no duplique nombres
-            $(nuevoDiv).find('.selectpicker').selectpicker('destroy').selectpicker({
-                noneResultsText: 'No se encontró, presione enter para registrar: {0}'
-            }).selectpicker('val', '');
-        }
+} else if (tipoFolioSeleccionado === "F") {
+    // 1. Limpiar por completo la plantilla preseleccionada para empezar desde cero
+    $('#detalle_tbody').empty();
+    idcuenta      = [];
+    cuenta        = [];
+    monto         = [];
+    tipo          = [];
+    tipoArqueoArr = [];
+    formulas      = [];
+
+    // 2. Habilitar edición de fórmula de impuesto (por defecto A*0 o lo que tenga el input)
+    $('#impuesto').prop('readonly', false);
+    let formulaInput = $('#impuesto').val();
+    formula = (formulaInput && formulaInput.trim() !== '' && formulaInput !== '0') ? formulaInput.trim() : 'A*0';
+    if ($('#impuesto').val() === '0' || $('#impuesto').val() === '') {
+        $('#impuesto').val(formula);
     }
+
+    // 3. Limpiar mensaje de advertencia anterior y renderizar el bloque dinámico
+    let msgContenedor = document.getElementById("msj");
+    if (msgContenedor) msgContenedor.textContent = "";
+
+    if (contenedor) {
+        contenedor.innerHTML = ''; // Evita duplicar bloques si hace clic dos veces en F
+        const nuevoDiv = crearNuevoDiv();
+        contenedor.appendChild(nuevoDiv);
+
+        $(nuevoDiv).find('.selectpicker').selectpicker('destroy').selectpicker({
+            noneResultsText: 'No se encontró, presione enter para registrar: {0}'
+        }).selectpicker('val', '');
+    }
+}
+
 });
 
 
@@ -2527,7 +2549,7 @@ function crearNuevoDiv() {
     // 2. Construir la estructura por piezas para que el editor de código no se rompa
     let filaContenedora = $('<div class="row"></div>');
     
-    // Bloque del selector de cuenta contable (Inyectando el Blade de Laravel de forma aislada)
+    // Bloque del selector de cuenta contable
     let bloqueCuenta = $('<div class="col-12 mb-2"></div>');
     let selectCuenta = $('<select name="cuentacontable_id" class="form-control selectpicker clase_dinamica_cuenta" data-live-search="true" data-size="5" title="Busque un Cuenta Contable aquí"></select>');
     
@@ -2542,18 +2564,42 @@ function crearNuevoDiv() {
     let selectNaturaleza = $('<select name="Naturaleza" class="form-control selectpicker clase_dinamica_naturaleza" title="Elija Naturaleza de la cuenta"><option value="D">Debe</option><option value="H">Haber</option></select>');
     bloqueNaturaleza.append(selectNaturaleza);
     
-    // Bloque del Monto Mínimo
-    let bloqueMonto = $('<div class="col-4 mb-2"><label class="form-label">Valor Minimo:</label><input type="number" name="valorminimo" class="form-control clase_dinamica_monto" step="0.1" value="0"></div>');
+    // Bloque del Monto Mínimo (col-md-4)
+    let bloqueMonto = $('<div class="col-md-4 mb-2"><label class="form-label">Valor Minimo:</label><input type="number" name="valorminimo" class="form-control clase_dinamica_monto" step="0.01" value="0"></div>');
+
+    // Bloque del Tipo de Arqueo (col-md-8, justo al lado de Valor Minimo)
+    let bloqueTipoArqueo = $(
+        '<div class="col-md-8 mb-2">' +
+            '<label class="form-label fw-bold">Tipo Arqueo (Repercusión en Caja):</label>' +
+            '<select name="tipo_arqueo" class="form-select clase_dinamica_arqueo">' +
+                '<option value="NO_APLICA" selected>No aplica (Capital, Inventario, IVA, Gastos)</option>' +
+                '<option value="CE">CE - Efectivo Físico (Caja General / Chica)</option>' +
+                '<option value="OG">OG - Otros Gastos / Salidas de Caja</option>' +
+                '<option value="VO">VO - Otros Medios (POS / Bancos)</option>' +
+                '<option value="CC">CC - Ventas al Crédito (Clientes)</option>' +
+                '<option value="CH">CH - Cheques</option>' +
+                '<option value="VA">VA - Vales / Retenciones</option>' +
+                '<option value="D">D - Descuentos / Diferencias</option>' +
+            '</select>' +
+        '</div>'
+    );
     
     // Bloque del Botón de Agregar
     let bloqueBoton = $('<div class="col-12 text-end"><button onclick="ejecutarAdicionDinamicaCC(this)" class="btn btn-primary" type="button">Agregar</button></div>');
     
     // 3. Unificar todo dentro del div principal
-    filaContenedora.append(bloqueCuenta).append(bloqueNaturaleza).append(bloqueMonto).append(bloqueBoton);
+    filaContenedora
+        .append(bloqueCuenta)
+        .append(bloqueNaturaleza)
+        .append(bloqueMonto)
+        .append(bloqueTipoArqueo)
+        .append(bloqueBoton);
+        
     $(nuevoDiv).append(filaContenedora);
     
     return nuevoDiv;
 }
+
 
 
 
@@ -2602,10 +2648,18 @@ function agregarProducto(e) {
         alert("Por favor, seleccione un comprobante primero."); 
         return false; 
     }
-    if (!formula) { 
-        alert("Error: No se ha cargado la fórmula contable del comprobante."); 
-        return false; 
-    }
+// Si está en Folio Manual ('F') y no hay comprobante cargado, usa la fórmula del campo #impuesto (ej. A*0 o (A/1.12)*12%)
+let modoFolioActual = $('input[name="TipoFolio"]:checked').val();
+if ((!formula || formula.trim() === "") && modoFolioActual === "F") {
+    let fManual = $('#impuesto').val();
+    formula = (fManual && fManual.trim() !== "") ? fManual.trim() : "A*0";
+}
+
+if (!formula || formula.trim() === "") {
+    alert("Error: No se ha cargado la fórmula contable del comprobante.");
+    return;
+}
+
 
     // 🔍 INSPECCIÓN CRÍTICA EN LA CONSOLA (F12)
     console.log("📊 [Auditoría Completa de Inputs Reales]:", {
@@ -2842,65 +2896,107 @@ return signo * (num + 'e' + (num ? (+num - decimales) : -decimales));
 // =========================================================================
 // 🚀 GESTIÓN DE CUENTAS CONTABLES Y PARTIDA DOBLE (CORREGIDO)
 // =========================================================================
+// Asegúrate de tener declarado este arreglo global junto a idcuenta, cuenta, monto y tipo:
+let tipoArqueoArr = [];
 
 function ejecutarAdicionDinamicaCC(boton) {
-    // 1. Obtener el contenedor padre usando jQuery nativo para evitar colisiones
+    // 1. Obtener el contenedor padre
     let $bloquePadre = $(boton).closest('.boundary-cc-block');
     if ($bloquePadre.length === 0) return false;
 
-    // 2. 🚀 CAPTURA QUIRÚRGICA DIRECTA POR ATRIBUTO NAME:
-    // Buscamos el elemento nativo usando el atributo name="cuentacontable_id" que inyectamos en el HTML.
-    // Esto es 100% inmune a las clases visuales intermedias de Bootstrap Select.
+    // 2. Capturar Cuenta Contable
     let selectCuentaNat = $bloquePadre.find('select[name="cuentacontable_id"]');
     let idDocumento = selectCuentaNat.val();
-    
-    // Caída segura preventiva por si el selectpicker alteró el .val() en el nodo raíz
     if (!idDocumento || idDocumento === "" || idDocumento === "undefined" || idDocumento === undefined) {
         idDocumento = selectCuentaNat.find('option:selected').val() || '';
     }
 
-    // Capturar la naturaleza (Debe / Haber) buscando por su atributo NAME nativo
+    // Capturar Naturaleza (Debe / Haber)
     let selectNaturalezaNat = $bloquePadre.find('select[name="Naturaleza"]');
     let Naturaleza = selectNaturalezaNat.val();
     if (!Naturaleza || Naturaleza === "" || Naturaleza === "undefined") {
         Naturaleza = selectNaturalezaNat.find('option:selected').val() || '';
     }
 
-    // Capturar el Monto
-    let inputMontoNat = $bloquePadre.find('input[name="valorminimo"]').length ? $bloquePadre.find('input[name="valorminimo"]') : $bloquePadre.find('.clase_dinamica_monto');
-    let MontoRaw = inputMontoNat.val();
-    let Monto = parseFloat(MontoRaw) || 0;
+    // Capturar Tipo de Arqueo
+    let selectArqueoNat = $bloquePadre.find('select[name="tipo_arqueo"]');
+    let TipoArqueo = selectArqueoNat.val() || 'NO_APLICA';
 
-    // Obtener el texto de la cuenta seleccionada para la visualización de la tabla
+    // Capturar Monto
+    let inputMontoNat = $bloquePadre.find('input[name="valorminimo"]').length
+        ? $bloquePadre.find('input[name="valorminimo"]')
+        : $bloquePadre.find('.clase_dinamica_monto');
+    let Monto = parseFloat(inputMontoNat.val()) || 0;
+
     let NombreDocumento = selectCuentaNat.find('option:selected').text() || '';
 
-    // 🔍 LOG DE AUDITORÍA EN CONSOLA (F12)
-    console.log("📊 [Modo Libre F] Verificación de Variables Crudas:", {
-        idDocumento: idDocumento,
-        NombreDocumento: NombreDocumento.trim(),
-        Naturaleza: Naturaleza,
-        Monto: Monto
-    });
-
-    // 3. 🚨 ESCUDO PROTECTOR: Validación estricta que frena el código si detecta un 'undefined'
-    // Impide físicamente que se ensucie el arreglo global idcuenta si el select falló en el DOM
+    // 3. Validación estricta
     if (!idDocumento || idDocumento === "" || idDocumento === "undefined" || idDocumento === undefined ||
         !Naturaleza || Naturaleza === "" || Naturaleza === "undefined" || Naturaleza === undefined || Monto <= 0) {
         alert("Por favor, complete todos los campos de la cuenta contable de forma válida (Seleccione Cuenta, Naturaleza y asigne un Monto mayor a cero).");
         return false;
     }
     
-    // =========================================================================
-    // 4. INYECTAR DIRECTAMENTE EN LOS ARREGLOS GLOBALES CONTABLES
-    // =========================================================================
+    // 4. Inyectar en los arreglos globales paralelos
     let indexCC = idcuenta.length;
-    
-    idcuenta[indexCC] = idDocumento;
-    cuenta[indexCC] = NombreDocumento.trim();
-    monto[indexCC] = Monto;
-    tipo[indexCC] = Naturaleza;
+    idcuenta[indexCC]      = idDocumento;
+    cuenta[indexCC]        = NombreDocumento.trim();
+    monto[indexCC]         = Monto;
+    tipo[indexCC]          = Naturaleza;
+    tipoArqueoArr[indexCC] = TipoArqueo;
 
-    // 5. Calcular balance de sumas acumuladas locales para control visual de partida doble
+    // 5. Validar balance Debe vs Haber
+    validarBalanceDebeHaber();
+
+    // 6. Redibujar tabla
+    construirsumarCC(idcuenta, monto[indexCC]);
+
+    // 7. Limpiar selectores para el siguiente registro
+    inputMontoNat.val(0);
+    selectCuentaNat.selectpicker('val', '');
+    selectNaturalezaNat.selectpicker('val', '');
+    selectArqueoNat.val('NO_APLICA');
+}
+
+function agregarCuentaC() {
+    let idDocumento = document.getElementById('cuentacontable_id') ? document.getElementById('cuentacontable_id').value : '';
+    let select = document.getElementById('cuentacontable_id');
+    let NombreDocumento = (select && select.selectedIndex >= 0) ? select.options[select.selectedIndex].text : '';
+    let Naturaleza = document.getElementById('Naturaleza') ? document.getElementById('Naturaleza').value : '';
+    let TipoArqueo = document.getElementById('tipo_arqueo') ? document.getElementById('tipo_arqueo').value : 'NO_APLICA';
+    let Monto = parseFloat($('#valorminimo').val()) || 0;
+
+    if (idDocumento === "") { alert("Por favor, seleccione una Cuenta Contable."); return false; }
+    if (Monto <= 0) { alert("Por favor, el valor debe de ser mayor a cero."); return false; }
+
+    let indexCC = idcuenta.length;
+    idcuenta[indexCC]      = idDocumento;
+    cuenta[indexCC]        = NombreDocumento;
+    monto[indexCC]         = Monto;
+    tipo[indexCC]          = Naturaleza;
+    tipoArqueoArr[indexCC] = TipoArqueo;
+
+    validarBalanceDebeHaber();
+    construirsumarCC(idcuenta, monto[indexCC]);
+
+    if (document.getElementById('valorminimo')) $('#valorminimo').val(0);
+    if (document.getElementById('Naturaleza')) $('#Naturaleza').val("");
+    if (document.getElementById('tipo_arqueo')) $('#tipo_arqueo').val("NO_APLICA");
+}
+
+function eliminarCC(indice) {
+    $('#filaCC' + indice).remove();
+    idcuenta.splice(indice, 1);
+    cuenta.splice(indice, 1);
+    monto.splice(indice, 1);
+    tipo.splice(indice, 1);
+    tipoArqueoArr.splice(indice, 1);
+    validarBalanceDebeHaber();
+    construirsumarCC(idcuenta, 0);
+    disableButtons();
+}
+
+function validarBalanceDebeHaber() {
     let debeacum = 0;
     let haberacumb = 0;
     for (let i = 0; i < idcuenta.length; i++) {
@@ -2916,78 +3012,21 @@ function ejecutarAdicionDinamicaCC(boton) {
         } else if (Number(haberacumb) !== Number(total)) {
             msgContenedor.textContent = "⚠️ Los montos Debe y Haber sumados deben de coincidir con el Total del documento.";
             msgContenedor.style.color = "red";
-        } else { 
-            msgContenedor.textContent = ""; 
+        } else {
+            msgContenedor.textContent = "";
         }
     }
-
-    // 6. Invocar al dibujador oficial de la tabla con el arreglo 100% limpio y libre de undefined
-    construirsumarCC(idcuenta, monto[indexCC]);
-
-    // 7. Limpieza de los selectores del bloque dinámico para el siguiente registro
-    inputMontoNat.val(0);
-    selectCuentaNat.selectpicker('val', '');
-    selectNaturalezaNat.selectpicker('val', '');
-}
-
-
-function agregarCuentaC() {
-    let idDocumento = document.getElementById('cuentacontable_id') ? document.getElementById('cuentacontable_id').value : '';
-    let select = document.getElementById('cuentacontable_id');
-    let NombreDocumento = (select && select.selectedIndex >= 0) ? select.options[select.selectedIndex].text : '';
-    let debeacum = 0;
-    let haberacumb = 0;
-    let Naturaleza = document.getElementById('Naturaleza') ? document.getElementById('Naturaleza').value : '';
-    let Monto = $('#valorminimo').val() || 0;
-
-    if (idDocumento === "") { alert("Por favor, seleccione una Cuenta Contable."); return false; }
-    if (Monto == 0) { alert("Por favor, el valor debe de ser mayor a cero."); return false; }
-
-    let indexCC = idcuenta.length;
-    idcuenta[indexCC] = idDocumento;
-    cuenta[indexCC] = NombreDocumento;
-    monto[indexCC] = Monto;
-    tipo[indexCC] = Naturaleza;
-
-    for (let i = 0; i < idcuenta.length; i++) {
-        if (tipo[i] === "D") debeacum = Number(debeacum) + Number(monto[i]);
-        if (tipo[i] === "H") haberacumb = Number(haberacumb) + Number(monto[i]);
-    }
-
-    let msgContenedor = document.getElementById("msj");
-    if(msgContenedor) {
-        if (Number(haberacumb) !== Number(debeacum)) {
-            msgContenedor.textContent = "⚠️ Los montos Debe y Haber sumados deben de coincidir.";
-            msgContenedor.style.color = "red";
-        } else if (Number(haberacumb) !== Number(total)) {
-            msgContenedor.textContent = "⚠️ Los montos Debe y Haber sumados deben de coincidir con el Total del documento.";
-            msgContenedor.style.color = "red";
-        } else { msgContenedor.textContent = ""; }
-    }
-
-    construirsumarCC(idcuenta, monto[indexCC]);
-    if (document.getElementById('valorminimo')) $('#valorminimo').val(0);
-    if (document.getElementById('Naturaleza')) $('#Naturaleza').val("");
-}
-
-function eliminarCC(indice) {
-    $('#filaCC' + indice).remove();
-    idcuenta.splice(indice, 1);
-    cuenta.splice(indice, 1);
-    monto.splice(indice, 1);
-    tipo.splice(indice, 1);
-    construirsumarCC(idcuenta, 0);
-    disableButtons();
 }
 
 function construirsumarCC(arr1, arr2) {
     var tableBody = $('#detalle_tbody');
-    tableBody.empty(); // Limpiar el cuerpo de la tabla de forma segura antes de redibujar
+    tableBody.empty();
 
     $.each(arr1, function(index, value) {
-        // 🚀 TRIPLE COMPATIBILIDAD DE INPUTS OCULTOS:
-        // Inyectamos las tres llaves posibles para que Laravel capture el ID legítimo (como el '13')
-        // y nunca más vuelva a enviar un string 'undefined' a la base de datos.
+        let arqueoVal   = tipoArqueoArr[index] || 'NO_APLICA';
+        let arqueoTexto = (arqueoVal === 'NO_APLICA') ? 'No aplica' : arqueoVal;
+        let badgeClase  = (arqueoVal === 'NO_APLICA') ? 'bg-secondary' : 'bg-success';
+
         var row = '<tr id="filaCC' + index + '">' +
             '<td>' +
                 '<input name="idcuenta[]" type="hidden" value="' + idcuenta[index] + '">' +
@@ -2998,6 +3037,10 @@ function construirsumarCC(arr1, arr2) {
             '<td class="small-text">N/A</td>' +
             '<td><input name="arraymonto[]" type="number" class="form-control form-control-sm" value="' + monto[index] + '"></td>' +
             '<td><input name="arraytipomovimiento[]" type="text" class="form-control form-control-sm" value="' + tipo[index] + '" readonly></td>' +
+            '<td>' +
+                '<input name="arraytipo_arqueo[]" type="hidden" value="' + arqueoVal + '">' +
+                '<span class="badge ' + badgeClase + '">' + arqueoTexto + '</span>' +
+            '</td>' +
             '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarCC(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>' +
             '</tr>';
         

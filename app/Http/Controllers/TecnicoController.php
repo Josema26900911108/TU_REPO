@@ -1827,6 +1827,7 @@ $lockKey = 'tecnico_create' . auth()->id();
     }
 }
 
+
 public function obtenerdetalless(Request $request)
 {
     try {
@@ -1849,28 +1850,32 @@ public function obtenerdetalless(Request $request)
             $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
         }
 
-        // CASO 1: Recuperación manual ('cache_bd') o automática cuando el celular borró localStorage ('storage_vacio')
-        if (($modo === 'cache_bd' || ($modo === 'inicial' && $storageVacio)) && !empty($orden8)) {
-            $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
-                ->where('fkTienda', $expediente->fkTienda ?? $fkTienda)
-                ->first();
+        $tiendaId = $expediente->fkTienda ?? $fkTienda;
 
-            if ($cacheBD && !empty($cacheBD->items_json)) {
-                $cacheBD->touch(); // Renueva updated_at para mantener viva la orden multi-día
+        // =====================================================================
+        // CASO 1: Recuperación MANUAL explícita (Botón "Recuperar Materiales")
+        // =====================================================================
+        if ($modo === 'cache_bd') {
+            if (!empty($orden8)) {
+                $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
+                    ->where('fkTienda', $tiendaId)
+                    ->first();
 
-                return response()->json([
-                    'items'      => $cacheBD->items_json,
-                    'tecnologia' => $cacheBD->tecnologia ?? '',
-                    'mano_obra'  => $cacheBD->mano_obra ?? '',
-                ]);
+                if ($cacheBD && !empty($cacheBD->items_json)) {
+                    $cacheBD->touch();
+                    return response()->json([
+                        'items'      => $cacheBD->items_json,
+                        'tecnologia' => $cacheBD->tecnologia ?? '',
+                        'mano_obra'  => $cacheBD->mano_obra ?? '',
+                    ]);
+                }
             }
-
-            if ($modo === 'cache_bd') {
-                return response()->json(['items' => []]);
-            }
+            return response()->json(['items' => []]);
         }
 
-        // CASO 2 ('inicial' sin respaldo en caché o 'movimientos'): Consultar tabla oficial movimientomateriales
+        // =====================================================================
+        // CASO 2: Consultar SIEMPRE primero la tabla oficial (movimientomateriales)
+        // =====================================================================
         $materiales = MovimientoMaterial::join('treematerialescategoria as tmc', 'tmc.sku', '=', 'movimientomateriales.SKU')
             ->join('expedientetecnico as et', 'et.id', '=', 'movimientomateriales.fkExpediente')
             ->where('et.id', $param)
@@ -1884,31 +1889,68 @@ public function obtenerdetalless(Request $request)
             ])
             ->get();
 
-        // Si el técnico forzó 'movimientos' (btnLimpiarSincronizar) y hay materiales reales, actualizamos respaldo
-        if ($modo === 'movimientos' && $materiales->isNotEmpty() && !empty($orden8)) {
-            $centro = DB::table('movimientomateriales')
-                ->where('fkExpediente', $expediente->id)
-                ->whereNotNull('CENTRO')
-                ->where('CENTRO', '<>', '')
-                ->orderBy('id', 'desc')
-                ->value('CENTRO');
+        // Si el técnico forzó 'movimientos' (btnLimpiarSincronizar), actualizamos el respaldo en caché
+        if ($modo === 'movimientos' && !empty($orden8)) {
+            if ($materiales->isNotEmpty()) {
+                $centro = DB::table('movimientomateriales')
+                    ->where('fkExpediente', $expediente->id)
+                    ->whereNotNull('CENTRO')
+                    ->where('CENTRO', '<>', '')
+                    ->orderBy('id', 'desc')
+                    ->value('CENTRO');
 
-            CacheOrdenPendiente::updateOrCreate(
-                [
-                    'orden_8'  => $orden8,
-                    'fkTienda' => $expediente->fkTienda ?? $fkTienda,
-                ],
-                [
-                    'fkExpediente' => $expediente->id,
-                    'centro'       => $centro,
-                    'fkTecnico'    => $expediente->fkTecnico ?? Auth::id(),
-                    'items_json'   => $materiales->toArray(),
-                ]
-            );
+                CacheOrdenPendiente::updateOrCreate(
+                    [
+                        'orden_8'  => $orden8,
+                        'fkTienda' => $tiendaId,
+                    ],
+                    [
+                        'fkExpediente' => $expediente->id,
+                        'centro'       => $centro,
+                        'fkTecnico'    => $expediente->fkTecnico ?? Auth::id(),
+                        'items_json'   => $materiales->toArray(),
+                    ]
+                );
+            } else {
+                // Si en movimientomateriales no hay nada, limpiamos cualquier caché fantasma
+                CacheOrdenPendiente::where('orden_8', $orden8)
+                    ->where('fkTienda', $tiendaId)
+                    ->delete();
+            }
+
+            return response()->json([
+                'items' => $materiales->toArray()
+            ]);
+        }
+
+        // Si encontramos registros oficiales en movimientomateriales, los devolvemos de inmediato
+        if ($materiales->isNotEmpty()) {
+            return response()->json([
+                'items' => $materiales->toArray()
+            ]);
+        }
+
+        // =====================================================================
+        // CASO 3: Fallback automático (Solo si movimientomateriales está vacío
+        // y el navegador entró sin localStorage)
+        // =====================================================================
+        if ($storageVacio && !empty($orden8)) {
+            $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
+                ->where('fkTienda', $tiendaId)
+                ->first();
+
+            if ($cacheBD && !empty($cacheBD->items_json)) {
+                $cacheBD->touch();
+                return response()->json([
+                    'items'      => $cacheBD->items_json,
+                    'tecnologia' => $cacheBD->tecnologia ?? '',
+                    'mano_obra'  => $cacheBD->mano_obra ?? '',
+                ]);
+            }
         }
 
         return response()->json([
-            'items' => $materiales->toArray()
+            'items' => []
         ]);
 
     } catch (\Exception $e) {

@@ -1623,23 +1623,27 @@ function renderizarFilaHTML(material) {
     $('#detalle_tbody').append(fila);
 }
 function llenaritems() {
-    allItems = JSON.parse(localStorage.getItem(llaveCache)) || [];
+    let guardadoLocal = localStorage.getItem(llaveCache);
 
-    if (allItems.length > 0) {
-        $('#detalle_tbody').empty();
-        $("input[name^='items[']").remove();
-        allItems.forEach(function(material) {
-            renderizarFilaHTML(material);
-        });
-        cont = Math.max(...allItems.map(i => i.index || 1)) + 1;
-        window.sincronizarCacheGlobal();
-        return;
+    // 1. Si existe la clave en localStorage y tiene ítems pendientes, usamos el avance local
+    if (guardadoLocal !== null) {
+        allItems = JSON.parse(guardadoLocal) || [];
+        if (allItems.length > 0) {
+            $('#detalle_tbody').empty();
+            $("input[name^='items[']").remove();
+            allItems.forEach(function(material) {
+                renderizarFilaHTML(material);
+            });
+            cont = Math.max(...allItems.map(i => i.index || 1)) + 1;
+            return;
+        }
     }
 
+    // 2. Si localStorage está vacío, SIEMPRE vamos directo a los movimientos oficiales en BD
     $.ajax({
         url: "{{ route('inventariolistadetalles') }}",
         method: 'GET',
-        data: { parametros: expedienteIdActual, storage_vacio: 1 },
+        data: { parametros: expedienteIdActual, modo: 'movimientos' },
         success: function(response) {
             let lista = Array.isArray(response) ? response : (response.items || []);
             $('#detalle_tbody').empty();
@@ -1664,9 +1668,9 @@ function llenaritems() {
             });
 
             cont = allItems.length + 1;
-            window.guardarEnStorageSeguro(llaveCache, JSON.stringify(allItems));
 
-            if (response.tecnologia || response.mano_obra) {
+            // Solo cargamos combos si vienen de la BD y no hay selección local previa
+            if (!localStorage.getItem(window.CLAVE_CACHE_COMBOS) && (response.tecnologia || response.mano_obra)) {
                 let combos = {
                     tecnologia: response.tecnologia || '',
                     manoObra: response.mano_obra || '',
@@ -1681,7 +1685,7 @@ function llenaritems() {
                 Swal.fire({
                     icon: 'warning',
                     title: 'Sesión pausada',
-                    text: 'Tu sesión se inactivó temporalmente por seguridad. La página se recargará para actualizar tus credenciales, no perderás tus materiales guardados.'
+                    text: 'Tu sesión se inactivó temporalmente. La página se recargará para actualizar tus credenciales.'
                 }).then(() => { location.reload(); });
             } else {
                 Swal.fire('Error', 'No se pudo cargar el material: ' + xhr.responseText, 'error');
@@ -1689,6 +1693,7 @@ function llenaritems() {
         }
     });
 }
+
 
 function prepareForm(estatus, MSJ) {
     document.getElementById('estatus_input').value = estatus;

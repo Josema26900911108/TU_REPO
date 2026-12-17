@@ -730,10 +730,7 @@ public function CCstoremobile(Request $request)
 
         $impuestoCalculado = 0;
         if (!empty($comprobantenomenclatura->formuladoc) && $comprobantenomenclatura->formuladoc !== '0') {
-            $exprIva = str_replace('A', (string) $totalGeneral, $comprobantenomenclatura->formuladoc);
-            if (preg_match('/^[0-9\.\+\-\*\/\(\)\s]+$/', $exprIva)) {
-                $impuestoCalculado = round(eval("return ({$exprIva});"), 2);
-            }
+            $impuestoCalculado = $this->evaluarFormula($comprobantenomenclatura->formuladoc, $totalGeneral);
         }
 
         $venta->update([
@@ -746,7 +743,7 @@ public function CCstoremobile(Request $request)
             'fkUserCC'           => $user_id,
         ]);
 
-        // 2. Generar Folio y DetalleFolio Contable
+        // 2. Generar Folio y DetalleFolio Contable (prioriza arrays del form o evalúa plantilla)
         $folio = Folio::create([
             'descripcion'          => "Venta n.{$venta->id}, comprobante: {$venta->numero_comprobante}",
             'cabecera'             => 'Venta cerrada desde móvil.',
@@ -760,29 +757,66 @@ public function CCstoremobile(Request $request)
             'TipoMovimiento'       => 'V'
         ]);
 
-        $cuentasComprobante = DB::table('detalle_comprobantes')
-            ->where('fkComprobante', $comprobante_id)
-            ->get();
+        $arrayidcuenta       = $request->get('arrayidcuenta', []);
+        $arraymonto          = $request->get('arraymonto', []);
+        $arraytipomovimiento = $request->get('arraytipomovimiento', []);
+        $arraytipo_arqueo    = $request->get('arraytipo_arqueo', []);
+        $lineasContables     = [];
 
-        foreach ($cuentasComprobante as $cc) {
-            $formulaCuenta = $cc->formula ?? 'A';
-            $exprCuenta = str_replace('A', (string) $totalGeneral, $formulaCuenta);
-            $montoCuenta = 0;
+        if (!empty($arrayidcuenta) && is_array($arrayidcuenta)) {
+            foreach ($arrayidcuenta as $idx => $cuentaId) {
+                $montoLinea      = floatval($arraymonto[$idx] ?? 0);
+                $naturalezaLinea = $arraytipomovimiento[$idx] ?? 'D';
+                $tipoArqueoRaw   = $arraytipo_arqueo[$idx] ?? null;
+                $tipoArqueoLinea = (!empty($tipoArqueoRaw) && $tipoArqueoRaw !== 'NO_APLICA') ? $tipoArqueoRaw : null;
 
-            if (preg_match('/^[0-9\.\+\-\*\/\(\)\s]+$/', $exprCuenta)) {
-                $montoCuenta = round(eval("return ({$exprCuenta});"), 2);
+                DetalleFolio::create([
+                    'Monto'             => $montoLinea,
+                    'Naturaleza'        => $naturalezaLinea,
+                    'tipo_arqueo'       => $tipoArqueoLinea,
+                    'fkCuenetaContable' => $cuentaId,
+                    'fkUsuario'         => $user_id,
+                    'fkTienda'          => $fkTienda,
+                    'fkFolio'           => $folio->idFolio,
+                    'created_at'        => now(),
+                    'updated_at'        => now()
+                ]);
+
+                $lineasContables[] = [
+                    'cuenta_id'   => $cuentaId,
+                    'naturaleza'  => $naturalezaLinea,
+                    'monto'       => $montoLinea,
+                    'tipo_arqueo' => $tipoArqueoLinea,
+                ];
             }
+        } else {
+            $cuentasComprobante = DB::table('detalle_comprobantes')
+                ->where('fkComprobante', $comprobante_id)
+                ->get();
 
-            DetalleFolio::create([
-                'Monto'             => $montoCuenta,
-                'Naturaleza'        => $cc->Naturaleza,
-                'fkCuenetaContable' => $cc->fkCuentaContable,
-                'fkUsuario'         => $user_id,
-                'fkTienda'          => $fkTienda,
-                'fkFolio'           => $folio->idFolio,
-                'created_at'        => now(),
-                'updated_at'        => now()
-            ]);
+            foreach ($cuentasComprobante as $cc) {
+                $montoCuenta     = $this->evaluarFormula($cc->formula ?? 'A', $totalGeneral);
+                $tipoArqueoLinea = (!empty($cc->tipo_arqueo) && $cc->tipo_arqueo !== 'NO_APLICA') ? $cc->tipo_arqueo : null;
+
+                DetalleFolio::create([
+                    'Monto'             => $montoCuenta,
+                    'Naturaleza'        => $cc->Naturaleza,
+                    'tipo_arqueo'       => $tipoArqueoLinea,
+                    'fkCuenetaContable' => $cc->fkCuentaContable,
+                    'fkUsuario'         => $user_id,
+                    'fkTienda'          => $fkTienda,
+                    'fkFolio'           => $folio->idFolio,
+                    'created_at'        => now(),
+                    'updated_at'        => now()
+                ]);
+
+                $lineasContables[] = [
+                    'cuenta_id'   => $cc->fkCuentaContable,
+                    'naturaleza'  => $cc->Naturaleza,
+                    'monto'       => $montoCuenta,
+                    'tipo_arqueo' => $tipoArqueoLinea,
+                ];
+            }
         }
 
         // 3. Preparar arreglos, reglas y mapa de origen_uso por producto
@@ -803,9 +837,9 @@ public function CCstoremobile(Request $request)
             ->pluck('total_cant', 'producto_id')
             ->toArray();
 
-        $cantidadesNuevasMap   = [];
-        $origenPorProductoMap  = [];
-        $lineasLimpias         = [];
+        $cantidadesNuevasMap  = [];
+        $origenPorProductoMap = [];
+        $lineasLimpias        = [];
 
         foreach ($arrayProducto_id as $cont => $productoId) {
             $cantidadNueva = intval($arrayCantidad[$cont] ?? 0);
@@ -836,7 +870,6 @@ public function CCstoremobile(Request $request)
 
             $cantidadesNuevasMap[$productoId] = ($cantidadesNuevasMap[$productoId] ?? 0) + $cantidadNueva;
 
-            // Resolver origen_uso ya con todas las variables definidas
             $origenMov = $this->resolverOrigenMovimiento('cierre_venta_movil', $reglaRaw, $productoOrigenId, $subtotalRenglon, $reglasMap);
             if (!isset($origenPorProductoMap[$productoId]) || $origenMov === 'bonificacion_venta') {
                 $origenPorProductoMap[$productoId] = $origenMov;
@@ -866,10 +899,8 @@ public function CCstoremobile(Request $request)
             if ($cantNuev < $cantOrig) {
                 $cantidadDevuelta = $cantOrig - $cantNuev;
 
-                // 1. Devolver stock/lotes y asentar movimiento 653 en movimiento_materiales
                 $this->devolverLotesTrazabilidad($venta->id, $prodId, $cantidadDevuelta, $fkTienda);
 
-                // 2. Registrar historial de devolución en devoluciones_venta
                 DB::table('devoluciones_venta')->insert([
                     'venta_id'          => $venta->id,
                     'producto_id'       => $prodId,
@@ -878,11 +909,10 @@ public function CCstoremobile(Request $request)
                     'updated_at'        => now(),
                 ]);
             } elseif ($cantNuev > $cantOrig) {
-                $origenFinal = $origenPorProductoMap[$prodId] ?? 'cierre_venta_movil'; // o $canalBase en storeCC
+                $origenFinal = $origenPorProductoMap[$prodId] ?? 'cierre_venta_movil';
                 $this->descontarLotesConTrazabilidad($venta->id, $prodId, $cantNuev - $cantOrig, $fkTienda, $origenFinal);
             }
         }
-
 
         // 5. Reconstruir detalle limpio en producto_venta
         DB::table('producto_venta')->where('venta_id', $venta->id)->delete();
@@ -896,29 +926,33 @@ public function CCstoremobile(Request $request)
             'fkFolio' => $folio->idFolio
         ]);
 
+        // 7. Impacto unificado en Arqueo de Caja (Móvil -> Caja del usuario activo)
+        \App\Services\ArqueoCajaService::procesarMovimientoContable(
+            $user_id,
+            $fkTienda,
+            $comprobante_id,
+            $lineasContables,
+            'VENTA',
+            $venta->id,
+            0,
+            "Venta Móvil #{$venta->id} - {$venta->numero_comprobante}",
+            $folio->idFolio
+        );
+
         DB::commit();
         Cache::forget($lockKey);
+
+        $urlDestino = route('ventas.show', $venta->id);
 
         if ($request->expectsJson() || $request->ajax()) {
             return response()->json([
                 'success'     => true,
                 'message'     => "Venta #{$venta->id} cerrada y contabilizada correctamente.",
-                'redirect_to' => route('ventas.show', $venta->id),
+                'redirect_to' => $urlDestino,
             ]);
         }
 
-        $urlDestino = route('piloto.despacho');
-
-if ($request->expectsJson() || $request->ajax()) {
-    return response()->json([
-        'success'     => true,
-        'message'     => "Operación realizada correctamente.",
-        'redirect_to' => $urlDestino,
-    ]);
-}
-
-return redirect($urlDestino)->with('success', 'Operación realizada correctamente.');
-
+        return redirect($urlDestino)->with('success', "Venta #{$venta->id} cerrada y contabilizada correctamente.");
 
     } catch (\Exception $e) {
         DB::rollBack();
@@ -931,10 +965,9 @@ return redirect($urlDestino)->with('success', 'Operación realizada correctament
             ], 422);
         }
 
-return redirect()->back()->with('error', $e->getMessage());
+        return redirect()->back()->with('error', $e->getMessage());
+    }
 }
-}
-
 
 public function store(StoreVentaRequest $request)
 {
@@ -1556,12 +1589,20 @@ public function storeCC(UpdateVentaRequest $request)
         $arrayidcuenta       = $request->get('arrayidcuenta', []);
         $arraymonto          = $request->get('arraymonto', []);
         $arraytipomovimiento = $request->get('arraytipomovimiento', []);
+        $arraytipo_arqueo    = $request->get('arraytipo_arqueo', []);
+        $lineasContables     = [];
 
         if (!empty($arrayidcuenta)) {
             foreach ($arrayidcuenta as $cont => $cuentaId) {
+                $montoLinea      = floatval($arraymonto[$cont] ?? 0);
+                $naturalezaLinea = $arraytipomovimiento[$cont] ?? 'D';
+                $tipoArqueoRaw   = $arraytipo_arqueo[$cont] ?? null;
+                $tipoArqueoLinea = (!empty($tipoArqueoRaw) && $tipoArqueoRaw !== 'NO_APLICA') ? $tipoArqueoRaw : null;
+
                 DetalleFolio::create([
-                    'Monto'             => $arraymonto[$cont],
-                    'Naturaleza'        => $arraytipomovimiento[$cont],
+                    'Monto'             => $montoLinea,
+                    'Naturaleza'        => $naturalezaLinea,
+                    'tipo_arqueo'       => $tipoArqueoLinea,
                     'fkCuenetaContable' => $cuentaId,
                     'fkUsuario'         => $user_id,
                     'fkTienda'          => $fkTienda,
@@ -1569,6 +1610,13 @@ public function storeCC(UpdateVentaRequest $request)
                     'created_at'        => now(),
                     'updated_at'        => now()
                 ]);
+
+                $lineasContables[] = [
+                    'cuenta_id'   => $cuentaId,
+                    'naturaleza'  => $naturalezaLinea,
+                    'monto'       => $montoLinea,
+                    'tipo_arqueo' => $tipoArqueoLinea,
+                ];
             }
         }
 
@@ -1652,10 +1700,8 @@ public function storeCC(UpdateVentaRequest $request)
             if ($cantNuev < $cantOrig) {
                 $cantidadDevuelta = $cantOrig - $cantNuev;
 
-                // 1. Devolver stock/lotes y asentar movimiento 653 en movimiento_materiales
                 $this->devolverLotesTrazabilidad($venta->id, $prodId, $cantidadDevuelta, $fkTienda);
 
-                // 2. Registrar historial de devolución en devoluciones_venta
                 DB::table('devoluciones_venta')->insert([
                     'venta_id'          => $venta->id,
                     'producto_id'       => $prodId,
@@ -1664,12 +1710,10 @@ public function storeCC(UpdateVentaRequest $request)
                     'updated_at'        => now(),
                 ]);
             } elseif ($cantNuev > $cantOrig) {
-                $origenFinal = $origenPorProductoMap[$prodId] ?? 'cierre_venta_caja'; // o $canalBase en storeCC
+                $origenFinal = $origenPorProductoMap[$prodId] ?? $canalBase;
                 $this->descontarLotesConTrazabilidad($venta->id, $prodId, $cantNuev - $cantOrig, $fkTienda, $origenFinal);
             }
         }
-
-
         // 5. RECONSTRUIR DETALLE LIMPIO EN PRODUCTO_VENTA
         DB::table('producto_venta')->where('venta_id', $venta->id)->delete();
         if (!empty($lineasLimpias)) {
@@ -1679,68 +1723,47 @@ public function storeCC(UpdateVentaRequest $request)
         // 6. FINALIZAR VENTA
         $venta->update(['estado' => 2, 'fkFolio' => $folio->idFolio]);
 
-        // =========================================================================
-        // 👇 PEGAR AQUÍ EL BLOQUE DE ARQUEO DE CAJA (VENTAS)
-        // =========================================================================
-        $turnoActivo = DB::table('arqueocaja')
-            ->where('user_id', $user_id)
-            ->where('Estatus', 'A')
-            ->first();
-
-        if ($turnoActivo) {
-            $detallesArqueo = DB::table('detalle_comprobantes')
-                ->where('fkComprobante', $venta->comprobante_id)
-                ->whereNotNull('tipo_arqueo')
-                ->where('tipo_arqueo', '!=', 'NO_APLICA')
-                ->get();
-
-            $mapaColumnas = [
-                'CE' => 'VD',    // Efectivo -> Ventas Efectivo (VD)
-                'VO' => 'VO',    // Otros Medios -> VO
-                'CC' => 'CC',    // Crédito -> CC
-                'D'  => 'D',     // Descuentos -> D
-                'OG' => 'OG',    // Otros Gastos -> OG
-                'CH' => 'ChCo',  // Cheques -> ChCo
-                'VA' => 'vales', // Vales -> vales
-            ];
-
-            foreach ($detallesArqueo as $det) {
-                $columnaDestino = $mapaColumnas[$det->tipo_arqueo] ?? null;
-                if (!$columnaDestino) continue;
-
-                $montoCuenta = $this->evaluarFormula($det->formula ?? 'A', floatval($venta->total));
-
-                if ($montoCuenta > 0) {
-                    DB::table('arqueocaja')
-                        ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
-                        ->increment($columnaDestino, $montoCuenta);
-
-                    DB::table('caja')->insert([
-                        'tipo_movimiento' => 'VENTA_' . $det->tipo_arqueo,
-                        'monto'           => $montoCuenta,
-                        'saldo'           => $montoCuenta,
-                        'descripcion'     => "Venta #{$venta->id} [{$det->tipo_arqueo}] - {$venta->numero_comprobante}",
-                        'EstatusContable' => 'C',
-                        'idVenta'         => $venta->id,
-                        'idCompra'        => 0,
-                        'idArqueoCaja'    => $turnoActivo->idArqueoCaja,
-                        'idCaja'          => $turnoActivo->fkCaja,
-                        'EstatusArqueo'   => 'A',
-                        'fkTienda'        => $fkTienda,
-                        'fkBanco'         => 0,
-                        'fkOtro'          => 0,
-                        'created_at'      => now(),
-                        'updated_at'      => now(),
-                    ]);
-                }
+        // 7. IMPACTO UNIFICADO EN ARQUEO DE CAJA (PRIORIDAD: MONTO DEL FOLIO -> FÓRMULA)
+        $lineasContables = [];
+        if (!empty($arrayidcuenta) && is_array($arrayidcuenta)) {
+            foreach ($arrayidcuenta as $idx => $cuentaId) {
+                $lineasContables[] = [
+                    'cuenta_id'  => $cuentaId,
+                    'naturaleza' => $arraytipomovimiento[$idx] ?? 'D',
+                    'monto'      => $arraymonto[$idx] ?? 0,
+                ];
             }
         }
-        // =========================================================================
+
+        if (empty($lineasContables)) {
+            $cuentasPlantilla = DB::table('detalle_comprobantes')
+                ->where('fkComprobante', $venta->comprobante_id)
+                ->get();
+
+            foreach ($cuentasPlantilla as $cp) {
+                $lineasContables[] = [
+                    'cuenta_id'  => $cp->fkCuentaContable,
+                    'naturaleza' => $cp->Naturaleza,
+                    'monto'      => $this->evaluarFormula($cp->formula ?? 'A', floatval($venta->total)),
+                ];
+            }
+        }
+
+        \App\Services\ArqueoCajaService::procesarMovimientoContable(
+            $user_id,
+            $fkTienda,
+            $venta->comprobante_id,
+            $lineasContables,
+            'VENTA',
+            $venta->id,
+            0,
+            "Venta #{$venta->id} - {$venta->numero_comprobante}",
+            $folio->idFolio
+        );
 
         DB::commit();
         Cache::forget($lockKey);
         return redirect()->route('ventas.show', $venta->id)->with('success', 'Cierre de caja exitoso');
-
 
     } catch (\Exception $e) {
         DB::rollBack();
@@ -1748,8 +1771,6 @@ public function storeCC(UpdateVentaRequest $request)
         return response()->json(['error' => $e->getMessage()], 500);
     }
 }
-
-
 
 public function buscar(Request $request)
 {
@@ -2213,8 +2234,7 @@ foreach ($registrosLote as $reg) {
 
         }
 
-
-
+        \App\Services\ArqueoCajaService::revertirMovimiento((int) $id, 0);
 
         //Cambiar estado de la venta
         $venta->update([
