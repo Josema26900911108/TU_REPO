@@ -330,7 +330,7 @@
         @endphp
     </ol>
 
-@if ($orden->Status != 'C')
+@if ($orden->Status == 'I' or $orden->Status == 'S')
     <button type="button" class="btn btn-warning btn-sm mb-2" onclick="recuperarCacheDesdeServidor()">
         <i class="fa-solid fa-cloud-arrow-down me-1"></i> Recuperar Materiales del Servidor
     </button>
