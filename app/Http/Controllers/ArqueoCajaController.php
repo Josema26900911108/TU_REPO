@@ -134,7 +134,7 @@ public function obtenerDetalleArqueoContable(Request $request)
         $idArqueo = $request->input('id');
         $arqueo   = ArqueoCaja::findOrFail($idArqueo);
         
-        $arqueo = DB::table('arqueocaja')
+        $arqueo = DB::table('ArqueoCaja')
             ->where('fkTienda',$fkTienda)
             ->where('idArqueoCaja', $idArqueo)
             ->first();
