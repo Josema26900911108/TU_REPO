@@ -224,16 +224,41 @@ public function store(StoreCompraRequest $request)
         $arrayidcuenta      = $request->get('arrayidcuenta');
         $arraymonto         = $request->get('arraymonto');
         $arraytipomovimiento= $request->get('arraytipomovimiento');
+        
+        // Si viene en Folio Manual (F) sin comprobante seleccionado, usar el comprobante por defecto de compras (DC)
+        if (empty($comprobante_id)) {
+            $comprobanteDefault = Comprobante::where('fkTienda', $fkTienda)
+                ->where('estado', 1)
+                ->where('ClaveVista', 'DC')
+                ->orderByDesc('defauldoc')
+                ->first();
+            $comprobante_id = $comprobanteDefault?->id;
+        }
 
-        if ($numero_comprobante == 0) {
+        if ($numero_comprobante == 0 || empty($numero_comprobante)) {
             $comprobantenomenclatura = Comprobante::where('id', $comprobante_id)->first();
 
             $ultimoNumero = Compra::where('fkTienda', $fkTienda)
                 ->lockForUpdate()
                 ->count('numero_comprobante');
 
-            $numero_comprobante = $ultimoNumero ? $ultimoNumero + 1 : 1;
-            $numero_comprobante = $numero_comprobante . $tipofolio . $comprobantenomenclatura->ClaveVista . $comprobantenomenclatura->id;
+            $correlativo = $ultimoNumero ? $ultimoNumero + 1 : 1;
+            $claveVista  = $comprobantenomenclatura->ClaveVista ?? 'DC';
+            $idComp      = $comprobantenomenclatura->id ?? 0;
+            $numero_comprobante = $correlativo . $tipofolio . $claveVista . $idComp;
+        }
+
+        if (in_array($tipofolio, ['M', 'F']) && !empty($arrayidcuenta)) {
+            $sumaDebe = 0;
+            $sumaHaber = 0;
+            foreach ($arrayidcuenta as $idx => $cta) {
+                $m = floatval($arraymonto[$idx] ?? 0);
+                if (($arraytipomovimiento[$idx] ?? '') === 'D') $sumaDebe += $m;
+                if (($arraytipomovimiento[$idx] ?? '') === 'H') $sumaHaber += $m;
+            }
+            if (round($sumaDebe, 2) !== round($sumaHaber, 2)) {
+                throw new \Exception("El folio contable está descuadrado: Debe (Q. {$sumaDebe}) vs Haber (Q. {$sumaHaber}).");
+            }
         }
 
         // 2. Llenar tabla compras
@@ -408,12 +433,12 @@ public function store(StoreCompraRequest $request)
         $lineasContables = [];
         if (!empty($arrayidcuenta) && is_array($arrayidcuenta)) {
             foreach ($arrayidcuenta as $idx => $cuentaId) {
-            $lineasContables[] = [
-                'cuenta_id'   => $arrayidcuenta[$cont],
-                'naturaleza'  => $arraytipomovimiento[$cont],
-                'monto'       => $arraymonto[$cont],
-                'tipo_arqueo' => $arraytipo_arqueo[$cont] ?? null, // <--- Prioridad directa desde el folio
-            ];
+                $lineasContables[] = [
+                    'cuenta_id'   => $cuentaId,
+                    'naturaleza'  => $arraytipomovimiento[$idx],
+                    'monto'       => $arraymonto[$idx],
+                    'tipo_arqueo' => $arraytipo_arqueo[$idx] ?? null,
+                ];
             }
         }
 
@@ -1442,32 +1467,32 @@ $productos = Producto::select('id', 'nombre')
     }
 
 
-    public function mostrarDetalles($idComprobante)
-    {
-                        if(!Auth::check()){
-            return redirect()->route('login');
-        }
-
-        // Consultar los detalles del comprobante junto con las cuentas contables
-        $detalles = DB::table('detalle_comprobantes as dc')
-            ->join('cuentas_contables as cc', 'dc.fkCuentaContable', '=', 'cc.id')
-            ->join('comprobantes as c','c.id','=','dc.fkComprobante')
-            ->where('dc.fkComprobante', $idComprobante)
-            ->select(
-                'cc.nombre as cuenta_contable_nombre',
-                'dc.Naturaleza',
-                'dc.valorminimo',
-                'dc.formula',
-                'c.formula as formuladoc',
-                'cc.id'
-            )
-            ->get();
-
-        // Devolver los detalles como respuesta JSON
-        return response()->json([
-            'detalles' => $detalles
-        ]);
+public function mostrarDetalles($idComprobante)
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    $detalles = DB::table('detalle_comprobantes as dc')
+        ->join('cuentas_contables as cc', 'dc.fkCuentaContable', '=', 'cc.id')
+        ->join('comprobantes as c', 'c.id', '=', 'dc.fkComprobante')
+        ->where('dc.fkComprobante', $idComprobante)
+        ->select(
+            'cc.nombre as cuenta_contable_nombre',
+            'dc.Naturaleza',
+            'dc.valorminimo',
+            'dc.formula',
+            'dc.tipo_arqueo', // <--- AGREGAR ESTA LÍNEA
+            'c.formula as formuladoc',
+            'cc.id'
+        )
+        ->get();
+
+    return response()->json([
+        'detalles' => $detalles
+    ]);
+}
+
 
 public function mostrarDetallesCompraScanner($SKU)
 {

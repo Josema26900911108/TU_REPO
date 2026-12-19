@@ -44,7 +44,36 @@ public static function procesarMovimientoContable(
         return;
     }
 
-    // 2. Obtener configuración de tipo_arqueo del comprobante
+    // 2. Blindaje de idempotencia: evitar procesar dos veces el mismo folio, venta o compra en caja
+    $tieneColumnaFolio = Schema::hasColumn('caja', 'fkFolio');
+
+    if ($tieneColumnaFolio && !empty($fkFolio)) {
+        $yaExisteFolio = DB::table('caja')
+            ->where('fkFolio', $fkFolio)
+            ->where('EstatusArqueo', 'A')
+            ->exists();
+        if ($yaExisteFolio) {
+            return;
+        }
+    } elseif ($idVenta > 0 && strtoupper($origen) === 'VENTA') {
+        $yaExisteVenta = DB::table('caja')
+            ->where('idVenta', $idVenta)
+            ->where('EstatusArqueo', 'A')
+            ->exists();
+        if ($yaExisteVenta) {
+            return;
+        }
+    } elseif ($idCompra > 0 && strtoupper($origen) === 'COMPRA') {
+        $yaExisteCompra = DB::table('caja')
+            ->where('idCompra', $idCompra)
+            ->where('EstatusArqueo', 'A')
+            ->exists();
+        if ($yaExisteCompra) {
+            return;
+        }
+    }
+
+    // 3. Obtener configuración base de tipo_arqueo del comprobante (solo respaldo para modo Automático 'A')
     $configCuentas = DB::table('detalle_comprobantes')
         ->where('fkComprobante', $fkComprobante)
         ->whereNotNull('tipo_arqueo')
@@ -54,57 +83,72 @@ public static function procesarMovimientoContable(
             return $item->fkCuentaContable . '_' . strtoupper(trim($item->Naturaleza));
         });
 
-    $tieneColumnaFolio = Schema::hasColumn('caja', 'fkFolio');
     $procesadas = [];
 
-    foreach ($lineasAsiento as $linea) {
+    foreach ($lineasAsiento as $indexLinea => $linea) {
         $cuentaId   = (int) ($linea['cuenta_id'] ?? 0);
-        $naturaleza = strtoupper(trim($linea['naturaleza'] ?? ''));
+        $naturaleza = strtoupper(trim((string) ($linea['naturaleza'] ?? '')));
         $monto      = round(abs(floatval($linea['monto'] ?? 0)), 2);
 
         if ($cuentaId <= 0 || $monto <= 0 || !in_array($naturaleza, ['D', 'H'])) {
             continue;
         }
 
-        $llave = $cuentaId . '_' . $naturaleza;
-        if (isset($procesadas[$llave])) {
+        // PRIORIDAD ABSOLUTA: Tipo de arqueo explícito enviado desde el Folio (Manual 'M' o Folio Libre 'F')
+        $tipoArqueoExplicito = strtoupper(trim((string) ($linea['tipo_arqueo'] ?? '')));
+
+        if ($tipoArqueoExplicito === 'NO_APLICA') {
             continue;
         }
 
-        // Buscar regla exacta (Cuenta + Naturaleza)
-        $regla = $configCuentas->get($llave);
+        $tipoArqueoFinal = null;
 
-        // Respaldo 1: misma cuenta en el comprobante sin importar lado
-        if (!$regla) {
-            $regla = DB::table('detalle_comprobantes')
-                ->where('fkComprobante', $fkComprobante)
-                ->where('fkCuentaContable', $cuentaId)
-                ->whereNotNull('tipo_arqueo')
-                ->where('tipo_arqueo', '!=', 'NO_APLICA')
-                ->first();
+        if ($tipoArqueoExplicito !== '') {
+            $tipoArqueoFinal = $tipoArqueoExplicito;
+        } else {
+            // Respaldo únicamente cuando no viene tipo_arqueo explícito en la línea
+            $llave = $cuentaId . '_' . $naturaleza;
+            $regla = $configCuentas->get($llave);
+
+            if (!$regla) {
+                $regla = DB::table('detalle_comprobantes')
+                    ->where('fkComprobante', $fkComprobante)
+                    ->where('fkCuentaContable', $cuentaId)
+                    ->whereNotNull('tipo_arqueo')
+                    ->where('tipo_arqueo', '!=', 'NO_APLICA')
+                    ->first();
+            }
+
+            if (!$regla) {
+                $regla = DB::table('detalle_comprobantes as dc')
+                    ->join('comprobantes as c', 'c.id', '=', 'dc.fkComprobante')
+                    ->where('c.fkTienda', $fkTienda)
+                    ->where('dc.fkCuentaContable', $cuentaId)
+                    ->whereNotNull('dc.tipo_arqueo')
+                    ->where('dc.tipo_arqueo', '!=', 'NO_APLICA')
+                    ->select('dc.*')
+                    ->first();
+            }
+
+            if ($regla) {
+                $tipoArqueoFinal = strtoupper(trim((string) $regla->tipo_arqueo));
+            }
         }
 
-        // Respaldo 2: asiento libre ('F') -> busca la clasificación histórica de esa cuenta en la tienda
-        if (!$regla) {
-            $regla = DB::table('detalle_comprobantes as dc')
-                ->join('comprobantes as c', 'c.id', '=', 'dc.fkComprobante')
-                ->where('c.fkTienda', $fkTienda)
-                ->where('dc.fkCuentaContable', $cuentaId)
-                ->whereNotNull('dc.tipo_arqueo')
-                ->where('dc.tipo_arqueo', '!=', 'NO_APLICA')
-                ->select('dc.*')
-                ->first();
-        }
-
-        if (!$regla) {
+        if (!$tipoArqueoFinal || $tipoArqueoFinal === 'NO_APLICA') {
             continue;
         }
 
-        $procesadas[$llave] = true;
+        // Evitar duplicados exactos dentro de la misma llamada
+        $llaveProcesada = $cuentaId . '_' . $naturaleza . '_' . $tipoArqueoFinal . '_' . $indexLinea;
+        if (isset($procesadas[$llaveProcesada])) {
+            continue;
+        }
+        $procesadas[$llaveProcesada] = true;
 
-        // 3. Matriz universal: (tipo_arqueo + Naturaleza D/H)
+        // 4. Matriz universal: (tipo_arqueo + Naturaleza D/H)
         [$columnaArqueo, $operacion, $esEgreso] = self::resolverImpacto(
-            $regla->tipo_arqueo,
+            $tipoArqueoFinal,
             $naturaleza
         );
 
@@ -112,7 +156,7 @@ public static function procesarMovimientoContable(
             continue;
         }
 
-        // 4. Actualizar acumulador en 'arqueocaja'
+        // 5. Actualizar acumulador en 'arqueocaja'
         if ($operacion === 'INCREMENT') {
             DB::table('arqueocaja')
                 ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
@@ -123,23 +167,24 @@ public static function procesarMovimientoContable(
                 ->decrement($columnaArqueo, $monto);
         }
 
-        // 5. Calcular saldo corrido (solo efectivo físico altera el saldo en gaveta)
+        // 6. Calcular saldo corrido con bloqueo de fila (solo efectivo físico altera el saldo en gaveta)
         $ultimoSaldo = DB::table('caja')
             ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
+            ->lockForUpdate()
             ->orderByDesc('id')
             ->value('saldo');
 
         $saldoBase        = ($ultimoSaldo !== null) ? floatval($ultimoSaldo) : floatval($turnoActivo->CEI);
         $montoSigno       = $esEgreso ? -$monto : $monto;
-        $esEfectivoFisico = in_array($regla->tipo_arqueo, ['CE', 'OG']);
+        $esEfectivoFisico = in_array($tipoArqueoFinal, ['CE', 'OG']);
         $nuevoSaldo       = $esEfectivoFisico ? round($saldoBase + $montoSigno, 2) : $saldoBase;
 
-        // 6. Insertar movimiento auditable en 'caja'
+        // 7. Insertar movimiento auditable en 'caja'
         $registroCaja = [
-            'tipo_movimiento' => strtoupper($origen) . '_' . $regla->tipo_arqueo,
+            'tipo_movimiento' => strtoupper($origen) . '_' . $tipoArqueoFinal,
             'monto'           => $montoSigno,
             'saldo'           => $nuevoSaldo,
-            'descripcion'     => "{$referencia} [{$naturaleza} - {$regla->tipo_arqueo}]",
+            'descripcion'     => "{$referencia} [{$naturaleza} - {$tipoArqueoFinal}]",
             'EstatusContable' => 'C',
             'idVenta'         => $idVenta,
             'idCompra'        => $idCompra,

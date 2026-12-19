@@ -323,7 +323,10 @@ public function create()
         ->where('ClaveVista', 'DV')
         ->get();
 
-    return view('venta.create', compact('productos', 'clientes', 'comprobantes'));
+        $cuentasContables = CuentaContable::where('fkTienda', $fkTienda)->get();
+
+    return view('venta.create', compact('productos', 'clientes', 'comprobantes', 'cuentasContables'));
+
 }
 
 
@@ -718,10 +721,9 @@ public function CCstoremobile(Request $request)
             ->lockForUpdate()
             ->firstOrFail();
 
-        if ($venta->estado != 1) {
-            throw new \Exception("Esta preventa ya fue facturada o cerrada anteriormente.");
-        }
-
+            if ($venta->estado != 1) {
+                throw new \Exception("La venta #{$venta->id} ya fue cerrada y contabilizada anteriormente.");
+            }
         // 1. Generar número de comprobante e impuesto
         $comprobante_id = $request->comprobante_id;
         $comprobantenomenclatura = Comprobante::findOrFail($comprobante_id);
@@ -1089,6 +1091,7 @@ $reglasMap = DB::table('reglas_precios')
             $this->descontarLotesConTrazabilidad($venta->id, $productoId, $cantidad, $fkTienda, $origenMov);
 
         }
+
 
         DB::commit();
         Cache::forget($lockKey); // Liberar bloqueo
@@ -1525,23 +1528,67 @@ public function storeCC(UpdateVentaRequest $request)
     try {
         if (!Auth::check()) return redirect()->route('login');
 
+        // Bloquear reenvío de formularios ya procesados (botón Atrás del navegador)
+$formToken = $request->input('form_token');
+if ($formToken && !Cache::add('form_venta_token_' . $formToken, true, 3600)) {
+    return redirect()->route('ventas.index')->with('error', 'Esta venta ya fue contabilizada anteriormente.');
+}
+
+
         DB::beginTransaction();
 
         $fkTienda  = session('user_fkTienda');
         $idventa   = $request->idventa;
         $user_id   = auth()->id();
-        $tipofolio = $request->input('TipoFolio');
+        $tipofolio = $request->input('TipoFolio', 'A');
 
         // Definir canal base: Venta Directa (idventa == 0) vs Cierre de Preventa en Caja (idventa > 0)
         $esVentaDirecta = ($idventa == null || $idventa == 0);
         $canalBase = $esVentaDirecta ? 'cierre_venta_directa' : 'cierre_venta_caja';
 
+        // Respaldo de comprobante si viene vacío en Folio Manual (F)
+        $comprobante_id = $request->comprobante_id;
+        if (empty($comprobante_id)) {
+            $compDefault = Comprobante::where('fkTienda', $fkTienda)
+                ->where('ClaveVista', 'DV')
+                ->orderByDesc('defauldoc')
+                ->first();
+            $comprobante_id = $compDefault?->id;
+        }
+
+        $arrayidcuenta       = $request->get('arrayidcuenta', []);
+        $arraymonto          = $request->get('arraymonto', []);
+        $arraytipomovimiento = $request->get('arraytipomovimiento', []);
+        $arraytipo_arqueo    = $request->get('arraytipo_arqueo', []);
+
+        // Exigir partidas manuales en Folio Manual (F) para nunca usar la plantilla del comprobante
+        if ($tipofolio === 'F' && empty($arrayidcuenta)) {
+            throw new \Exception("En Folio Manual (F) debe agregar al menos una partida contable manualmente.");
+        }
+
+        // Validar cuadre contable en modos Manual (M) y Folio Manual (F)
+        if (in_array($tipofolio, ['M', 'F']) && !empty($arrayidcuenta)) {
+            $sumaDebe = 0;
+            $sumaHaber = 0;
+            foreach ($arrayidcuenta as $idx => $cta) {
+                $m = floatval($arraymonto[$idx] ?? 0);
+                if (($arraytipomovimiento[$idx] ?? '') === 'D') $sumaDebe += $m;
+                if (($arraytipomovimiento[$idx] ?? '') === 'H') $sumaHaber += $m;
+            }
+            if (round($sumaDebe, 2) !== round($sumaHaber, 2)) {
+                throw new \Exception("El folio contable está descuadrado: Debe (Q. {$sumaDebe}) vs Haber (Q. {$sumaHaber}).");
+            }
+        }
+
         // 1. RECUPERAR O CREAR VENTA
         if ($esVentaDirecta) {
-            $comprobante_id = $request->comprobante_id;
             $comprobantenomenclatura = Comprobante::findOrFail($comprobante_id);
-            $ultimoNumero = Venta::where('fkTienda', $fkTienda)->lockForUpdate()->count();
-            $numero_comprobante = ($ultimoNumero + 1) . $tipofolio . $comprobantenomenclatura->ClaveVista . $comprobantenomenclatura->id;
+            $numero_comprobante = $request->numero_comprobante;
+
+            if (empty($numero_comprobante) || $numero_comprobante == '0') {
+                $ultimoNumero = Venta::where('fkTienda', $fkTienda)->lockForUpdate()->count();
+                $numero_comprobante = ($ultimoNumero + 1) . $tipofolio . $comprobantenomenclatura->ClaveVista . $comprobantenomenclatura->id;
+            }
 
             $venta = Venta::create([
                 'fecha_hora'         => $request->fecha_hora,
@@ -1562,17 +1609,21 @@ public function storeCC(UpdateVentaRequest $request)
             ]);
         } else {
             $venta = Venta::findOrFail($idventa);
-            $venta->update([
+            $datosUpdate = [
                 'impuesto'       => $request->impuesto,
                 'total'          => $request->total,
-                'comprobante_id' => $request->comprobante_id,
+                'comprobante_id' => $comprobante_id,
                 'cliente_id'     => $request->cliente_id,
                 'TipoFolio'      => $tipofolio,
                 'fkUserCC'       => $user_id,
-            ]);
+            ];
+            if (!empty($request->numero_comprobante) && $request->numero_comprobante != '0') {
+                $datosUpdate['numero_comprobante'] = $request->numero_comprobante;
+            }
+            $venta->update($datosUpdate);
         }
 
-        // 2. GENERAR FOLIO Y DETALLE CONTABLE
+        // 2. GENERAR FOLIO Y DETALLE CONTABLE (Estructura libre en F o plantilla en A/M)
         $folio = Folio::create([
             'descripcion'          => "Venta n.{$venta->id}, comprobante: {$venta->numero_comprobante}",
             'cabecera'             => 'Venta cerrada por caja.',
@@ -1586,11 +1637,7 @@ public function storeCC(UpdateVentaRequest $request)
             'TipoMovimiento'       => 'V'
         ]);
 
-        $arrayidcuenta       = $request->get('arrayidcuenta', []);
-        $arraymonto          = $request->get('arraymonto', []);
-        $arraytipomovimiento = $request->get('arraytipomovimiento', []);
-        $arraytipo_arqueo    = $request->get('arraytipo_arqueo', []);
-        $lineasContables     = [];
+        $lineasContables = [];
 
         if (!empty($arrayidcuenta)) {
             foreach ($arrayidcuenta as $cont => $cuentaId) {
@@ -1620,7 +1667,7 @@ public function storeCC(UpdateVentaRequest $request)
             }
         }
 
-        // 3. PREPARAR ARREGLOS, REGLAS Y MAPA DE ORIGEN_USO POR PRODUCTO
+        // 3. PREPARAR ARREGLOS, REGLAS Y MAPA DE ORIGEN_USO POR PRODUCTO (INTACTO)
         $arrayProducto_id     = $request->get('arrayidproducto', []);
         $arrayProducto_origen = $request->get('arrayproducto_origen', []);
         $arrayCantidad        = $request->get('arraycantidad', []);
@@ -1690,7 +1737,7 @@ public function storeCC(UpdateVentaRequest $request)
             ];
         }
 
-        // 4. CONCILIACIÓN NETA DE INVENTARIO (Devoluciones 653 vs Nuevos/Incrementos 601)
+        // 4. CONCILIACIÓN NETA DE INVENTARIO (INTACTO)
         $todosLosProductosIds = array_unique(array_merge(array_keys($cantidadesOriginalesMap), array_keys($cantidadesNuevasMap)));
 
         foreach ($todosLosProductosIds as $prodId) {
@@ -1714,7 +1761,8 @@ public function storeCC(UpdateVentaRequest $request)
                 $this->descontarLotesConTrazabilidad($venta->id, $prodId, $cantNuev - $cantOrig, $fkTienda, $origenFinal);
             }
         }
-        // 5. RECONSTRUIR DETALLE LIMPIO EN PRODUCTO_VENTA
+
+        // 5. RECONSTRUIR DETALLE LIMPIO EN PRODUCTO_VENTA (INTACTO)
         DB::table('producto_venta')->where('venta_id', $venta->id)->delete();
         if (!empty($lineasLimpias)) {
             DB::table('producto_venta')->insert($lineasLimpias);
@@ -1723,28 +1771,35 @@ public function storeCC(UpdateVentaRequest $request)
         // 6. FINALIZAR VENTA
         $venta->update(['estado' => 2, 'fkFolio' => $folio->idFolio]);
 
-        // 7. IMPACTO UNIFICADO EN ARQUEO DE CAJA (PRIORIDAD: MONTO DEL FOLIO -> FÓRMULA)
-        $lineasContables = [];
-        if (!empty($arrayidcuenta) && is_array($arrayidcuenta)) {
-            foreach ($arrayidcuenta as $idx => $cuentaId) {
-                $lineasContables[] = [
-                    'cuenta_id'  => $cuentaId,
-                    'naturaleza' => $arraytipomovimiento[$idx] ?? 'D',
-                    'monto'      => $arraymonto[$idx] ?? 0,
-                ];
-            }
-        }
+        // 7. IMPACTO UNIFICADO EN ARQUEO DE CAJA (NO USA PLANTILLA SI ES FOLIO MANUAL 'F')
+        if (!empty($lineasContables)) {
+            if ($tipofolio !== 'F') {
+                $mapaArqueoPlantilla = DB::table('detalle_comprobantes')
+                    ->where('fkComprobante', $venta->comprobante_id)
+                    ->pluck('tipo_arqueo', 'fkCuentaContable')
+                    ->toArray();
 
-        if (empty($lineasContables)) {
+                foreach ($lineasContables as &$linea) {
+                    if (empty($linea['tipo_arqueo'])) {
+                        $arqueoPlantilla = $mapaArqueoPlantilla[$linea['cuenta_id']] ?? null;
+                        if (!empty($arqueoPlantilla) && $arqueoPlantilla !== 'NO_APLICA') {
+                            $linea['tipo_arqueo'] = $arqueoPlantilla;
+                        }
+                    }
+                }
+                unset($linea);
+            }
+        } elseif ($tipofolio !== 'F') {
             $cuentasPlantilla = DB::table('detalle_comprobantes')
                 ->where('fkComprobante', $venta->comprobante_id)
                 ->get();
 
             foreach ($cuentasPlantilla as $cp) {
                 $lineasContables[] = [
-                    'cuenta_id'  => $cp->fkCuentaContable,
-                    'naturaleza' => $cp->Naturaleza,
-                    'monto'      => $this->evaluarFormula($cp->formula ?? 'A', floatval($venta->total)),
+                    'cuenta_id'   => $cp->fkCuentaContable,
+                    'naturaleza'  => $cp->Naturaleza,
+                    'monto'       => $this->evaluarFormula($cp->formula ?? 'A', floatval($venta->total)),
+                    'tipo_arqueo' => (!empty($cp->tipo_arqueo) && $cp->tipo_arqueo !== 'NO_APLICA') ? $cp->tipo_arqueo : null,
                 ];
             }
         }
@@ -1771,6 +1826,7 @@ public function storeCC(UpdateVentaRequest $request)
         return response()->json(['error' => $e->getMessage()], 500);
     }
 }
+
 
 public function buscar(Request $request)
 {

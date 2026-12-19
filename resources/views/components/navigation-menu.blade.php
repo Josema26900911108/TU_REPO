@@ -160,6 +160,66 @@
                 </div>
                 @endcan
 
+                @can('ver-bancos')
+                <a class="nav-link collapsed" href="#" data-bs-toggle="collapse" data-bs-target="#collapseBancos" aria-expanded="false" aria-controls="collapseBancos">
+                    <div class="sb-nav-link-icon"><i class="fa-solid fa-building-columns"></i></div>
+                    Bancos
+                    <div class="sb-sidenav-collapse-arrow"><i class="fas fa-angle-down"></i></div>
+                </a>
+                <div class="collapse" id="collapseBancos" aria-labelledby="headingBancos" data-bs-parent="#sidenavAccordion">
+                    <nav class="sb-sidenav-menu-nested nav">
+                        @can('ver-bancos')
+                        <a class="nav-link" href="{{ route('bancos.index') }}">
+                            <i class="fa-solid fa-list me-2"></i>Ver Cuentas
+                        </a>
+                        @endcan
+                        @can('crear-bancos')
+                        <a class="nav-link" href="{{ route('bancos.create') }}">
+                            <i class="fa-solid fa-plus me-2"></i>Crear Cuenta
+                        </a>
+                        @endcan
+                        @can('reporte-bancos')
+                        <a class="nav-link" href="{{ route('bancos.reportes') }}">
+                            <i class="fa-solid fa-file-invoice-dollar me-2"></i>Reporte Bancos
+                        </a>
+                        @endcan
+                    </nav>
+                </div>
+                @endcan
+                {{-- Contabilidad y Pólizas --}}
+                @canany(['ver-foliocontable', 'crear-foliocontable', 'ver-comprobante', 'ver-balance'])
+                <a class="nav-link collapsed" href="#" data-bs-toggle="collapse" data-bs-target="#collapseContabilidad" aria-expanded="false" aria-controls="collapseContabilidad">
+                    <div class="sb-nav-link-icon"><i class="fa-solid fa-scale-balanced"></i></div>
+                    Contabilidad
+                    <div class="sb-sidenav-collapse-arrow"><i class="fas fa-angle-down"></i></div>
+                </a>
+                <div class="collapse" id="collapseContabilidad" aria-labelledby="headingContabilidad" data-bs-parent="#sidenavAccordion">
+                    <nav class="sb-sidenav-menu-nested nav">
+                        @canany(['ver-foliocontable', 'crear-foliocontable'])
+                        <a class="nav-link" href="{{ route('folios.index') }}">
+                            <i class="fa-solid fa-file-invoice-dollar me-2"></i>Pólizas y Pagos
+                        </a>
+                        @endcanany
+
+                        @can('ver-comprobante')
+                        <a class="nav-link" href="{{ route('cuentas.index') }}">
+                            <i class="fa-solid fa-sitemap me-2"></i>Árbol de Cuentas
+                        </a>
+                        <a class="nav-link" href="{{ route('comprobante.index') }}">
+                            <i class="fa-solid fa-file-contract me-2"></i>Comprobantes
+                        </a>
+                        @endcan
+
+                        @can('ver-balance')
+                        <a class="nav-link" href="{{ route('contabilidad.estados') }}">
+                            <i class="fa-solid fa-chart-pie me-2"></i>Estados Financieros
+                        </a>
+                        @endcan
+                    </nav>
+                </div>
+                @endcanany
+
+
                 @can('ver-categoria')
                 <a class="nav-link" href="{{ route('categorias.index') }}">
                     <div class="sb-nav-link-icon"><i class="fa-solid fa-tag"></i></div>

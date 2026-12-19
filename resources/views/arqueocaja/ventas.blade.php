@@ -3,10 +3,10 @@
 @section('title','Venta Directa')
 
 @push('css')
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/css/bootstrap-select.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.4/jquery.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+<script src="https://cloudflare.com"></script>
 <script src="{{ asset('js/math.js') }}"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/css/bootstrap-select.min.css">
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="{{ asset('js/html5-qrcode.min.js') }}"></script>
 
 @if(session('pdf'))
@@ -83,6 +83,7 @@
                     </div>
                     <div class="p-3 border border-3 border-primary">
                         <div class="row gy-4">
+                        <input type="hidden" name="form_token" value="{{ \Illuminate\Support\Str::uuid() }}">
 
                             <!-- SKU -->
                             <div class="col-sm-4">
@@ -156,6 +157,7 @@
                             <div class="col-12 text-end">
                                 <button id="btn_agregar" class="btn btn-primary" type="button">Agregar</button>
                             </div>
+
                             <!-- Tabla detalle -->
                             <div class="col-12">
                                 <div class="table-responsive">
@@ -193,7 +195,7 @@
                                     <!-- Encabezado Contable (Comprobante) -->
                                     <div class="text-white bg-secondary p-2 d-flex justify-content-between align-items-center mt-3">
                                         <div class="text-center w-100 m-0">
-                                            CONTABLE (Comprobante)
+                                            FOLIO CONTABLE (Comprobante)
                                         </div>
                                         <button type="button" id="btn-toggle-tabla" class="btn btn-sm btn-light font-weight-bold" style="min-width: 30px;">+</button>
                                     </div>
@@ -203,7 +205,7 @@
                                         <div id="contenedor-dinamico"></div>
                                         <label id="msj" for="detalle_tbody" class="form-label fw-bold"></label>
 
-                                        <table class="table table-hover">
+                                        <table class="table table-hover align-middle">
                                             <thead class="bg-info">
                                                 <tr>
                                                     <th></th>
@@ -212,6 +214,7 @@
                                                     <th class="text-white">Fórmula</th>
                                                     <th class="text-white">Valor Mínimo</th>
                                                     <th class="text-white">Naturaleza</th>
+                                                    <th class="text-white">Tipo Arqueo</th>
                                                     <th></th>
                                                 </tr>
                                             </thead>
@@ -232,6 +235,7 @@
                         </div>
                     </div>
                 </div>
+
                 <!-- COLUMNA DERECHA: DATOS GENERALES Y CIERRE CONTABLE -->
                 <div class="col-xl-4">
                     <div class="text-white bg-success p-1 text-center">
@@ -274,7 +278,7 @@
                             <!-- Tipo de Folio -->
                             <div class="col-12">
                                 <div class="form-group" id="grupoTipoFolio">
-                                    <label class="form-label d-block">Tipo de Folio:</label>
+                                    <label class="form-label d-block fw-bold">Tipo de Folio:</label>
                                     <label class="radio-inline me-2">
                                         <input type="radio" id="TipoFolioA" name="TipoFolio" value="A" checked> Automático
                                     </label>
@@ -292,8 +296,8 @@
 
                             <!-- Monto Folio -->
                             <div class="col-sm-6">
-                                <label for="MontoFolio" class="form-label">Monto:</label>
-                                <input readonly type="text" name="MontoFolio" id="MontoFolio" class="form-control border-success">
+                                <label for="MontoFolio" class="form-label">Monto Folio:</label>
+                                <input readonly type="number" step="0.01" name="MontoFolio" id="MontoFolio" class="form-control border-success" value="0">
                                 @error('MontoFolio')
                                     <small class="text-danger">{{ '*'.$message }}</small>
                                 @enderror
@@ -302,7 +306,7 @@
                             <!-- Número de comprobante interno -->
                             <div class="col-12">
                                 <label for="numero_comprobante" class="form-label">Número de comprobante Interno:</label>
-                                <input type="text" readonly name="numero_comprobante" id="numero_comprobante" class="form-control" value="{{ $comprobantenumero ?? '' }}">
+                                <input type="text" readonly name="numero_comprobante" id="numero_comprobante" class="form-control" value="{{ $comprobantenumero ?? '0' }}">
                                 @error('numero_comprobante')
                                     <small class="text-danger">{{ '*'.$message }}</small>
                                 @enderror
@@ -347,6 +351,7 @@
                 </div>
             </div>
         </div>
+
         <!-- Modal cancelar venta -->
         <div class="modal fade" id="exampleModal" tabindex="-1" aria-hidden="true">
             <div class="modal-dialog">
@@ -443,7 +448,6 @@
         </div>
     </div>
 </div>
-
 @endsection
 @push('js')
 <script src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/js/bootstrap-select.min.js"></script>
@@ -463,6 +467,7 @@
     let formulas = [];
     let monto = [];
     let tipo = [];
+    let tipoArqueoArr = [];
     let cuenta = [];
     let idcuenta = [];
     let producto = [];
@@ -476,6 +481,8 @@
     let cantidadarticulos = 0;
     let formula = '';
     let totalMASIVA = 0;
+    let DescuentoManual = [];
+
     let formulaEvaluadaiva = '';
     let promocionesAceptadas = {};
     let cantidadManualTemporal = 0;
@@ -486,113 +493,78 @@
     let contextoBonificacionActual = null;
     let scanner = null;
     let escaneando = false;
+    let timerNitCliente = null;
 
     const impuesto = 12;
 
-            // Autocompletar datos si la persona ya existe en la BD al salir del campo NIT en Ventas
-        $(document).on('blur', '#nuevo_numero_documento', function() {
-            let nit = $(this).val().trim();
-            if (nit === '' || nit.toUpperCase() === 'CF') return;
+    window.addEventListener('pageshow', function(event) {
+    if (event.persisted) {
+        window.location.reload();
+    }
+});
 
-            $.ajax({
-                url: "{{ route('personas.buscarNit') }}",
-                method: 'GET',
-                data: { numero_documento: nit },
-                success: function(res) {
-                    if (res.found && res.persona) {
-                        $('#nuevo_documento_id').val(res.persona.documento_id || 1);
-                        $('#nuevo_razon_social').val(res.persona.razon_social || '');
-                        $('#nuevo_direccion').val(res.persona.direccion || 'Ciudad');
-                        $('#nuevo_telefono').val(res.persona.telefono || '');
 
-                        Swal.fire({
-                            toast: true,
-                            position: 'top-end',
-                            showConfirmButton: false,
-                            timer: 2500,
-                            icon: 'info',
-                            title: 'Persona encontrada. Presione Guardar para vincular como cliente.'
-                        });
-                    }
+    // =========================================================================
+    // 1. AUTOCOMPLETAR DATOS DE PERSONA POR NIT EN MODAL DE CLIENTE
+    // =========================================================================
+    function consultarPersonaParaCliente(nitRaw) {
+        let nit = (nitRaw || '').trim();
+        if (nit === '' || nit.toUpperCase() === 'CF' || nit.length < 3) return;
+
+        $.ajax({
+            url: "{{ route('personas.buscarNit') }}",
+            method: 'GET',
+            data: { numero_documento: nit },
+            success: function(res) {
+                if (res.found && res.persona) {
+                    $('#nuevo_documento_id').val(res.persona.documento_id || 1);
+                    $('#nuevo_razon_social').val(res.persona.razon_social || '');
+                    $('#nuevo_direccion').val(res.persona.direccion || 'Ciudad');
+                    $('#nuevo_telefono').val(res.persona.telefono || '');
+
+                    Swal.fire({
+                        toast: true,
+                        position: 'top-end',
+                        showConfirmButton: false,
+                        timer: 2500,
+                        icon: 'info',
+                        title: 'Persona encontrada. Presione Guardar para vincular como cliente.'
+                    });
                 }
-            });
-        });
-
-                let timerNitCliente = null;
-
-        function consultarPersonaParaCliente(nitRaw) {
-            let nit = (nitRaw || '').trim();
-            if (nit === '' || nit.toUpperCase() === 'CF' || nit.length < 3) return;
-
-            $.ajax({
-                url: "{{ route('personas.buscarNit') }}",
-                method: 'GET',
-                data: { numero_documento: nit },
-                success: function(res) {
-                    if (res.found && res.persona) {
-                        $('#nuevo_documento_id').val(res.persona.documento_id || 1);
-                        $('#nuevo_razon_social').val(res.persona.razon_social || '');
-                        $('#nuevo_direccion').val(res.persona.direccion || 'Ciudad');
-                        $('#nuevo_telefono').val(res.persona.telefono || '');
-
-                        Swal.fire({
-                            toast: true,
-                            position: 'top-end',
-                            showConfirmButton: false,
-                            timer: 2500,
-                            icon: 'info',
-                            title: 'Persona encontrada. Presione Guardar para vincular como cliente.'
-                        });
-                    }
-                }
-            });
-        }
-
-        // 1. Al escribir o salir del campo NIT dentro del modal de Cliente
-        $(document).on('input blur', '#nuevo_numero_documento', function() {
-            let val = $(this).val();
-            clearTimeout(timerNitCliente);
-            timerNitCliente = setTimeout(function() {
-                consultarPersonaParaCliente(val);
-            }, 300);
-        });
-
-        // 2. Al abrirse el modal de Cliente (cuando venía precargado el NIT desde el combo con Enter)
-        $(document).on('shown.bs.modal', '#modalNuevoCliente', function() {
-            let nitPrecargado = $('#nuevo_numero_documento').val();
-            if (nitPrecargado && nitPrecargado.trim() !== '') {
-                consultarPersonaParaCliente(nitPrecargado);
             }
         });
+    }
+
+    $(document).on('input blur', '#nuevo_numero_documento', function() {
+        let val = $(this).val();
+        clearTimeout(timerNitCliente);
+        timerNitCliente = setTimeout(function() {
+            consultarPersonaParaCliente(val);
+        }, 300);
+    });
+
+    $(document).on('shown.bs.modal', '#modalNuevoCliente', function() {
+        let nitPrecargado = $('#nuevo_numero_documento').val();
+        if (nitPrecargado && nitPrecargado.trim() !== '') {
+            consultarPersonaParaCliente(nitPrecargado);
+        }
+    });
 
     function productoKey(id) {
         return String(id).trim();
     }
 
-    window.iniciarScanner = function(tipo = "barra") {
-        if (typeof Html5Qrcode === 'undefined') {
-            Swal.fire('Error', 'La librería html5-qrcode no se cargó correctamente.', 'error');
-            return;
-        }
-        if (escaneando) return;
-        scanner = new Html5Qrcode("reader");
-        escaneando = true;
-        scanner.start(
-            { facingMode: "environment" },
-            { fps: 10, qrbox: tipo === "barra" ? { width: 250, height: 150 } : 250 },
-            (codigo) => {
-                window.StopScanner();
-                agregarProductoScanner(codigo, 1);
-            },
-            () => {}
-        ).catch(() => { escaneando = false; scanner = null; });
-    };
+    function crearInputOculto(nombreCampo, valor) {
+        let inp = document.createElement('input');
+        inp.type = 'hidden';
+        inp.name = nombreCampo;
+        inp.value = valor;
+        return inp;
+    }
 
-    window.StopScanner = function() {
-        if (!scanner || !escaneando) return;
-        scanner.stop().then(() => { escaneando = false; scanner = null; }).catch(() => {});
-    };
-
+    // =========================================================================
+    // 2. MOTOR DE REGLAS DE PRECIOS Y BONIFICACIONES
+    // =========================================================================
     function evaluarReglasPrecio(reglasColeccion, cantidadLlevada, precioOriginal) {
         let resultado = {
             precioOriginal: parseFloat(precioOriginal),
@@ -679,36 +651,35 @@
                             : beneficio;
                         propuesta.mensaje = 'Oferta Directa: Restar -Q.' + propuesta.descuentoEfectivoCalculado.toFixed(2) + ' al subtotal';
                     }
-} else if (tipoFamilia === 'bonificacion') {
-    let paso = parseInt(reglaDominante.cantidad_paso, 10);
-    let regaloPorBloque = (beneficio >= 1) ? Math.floor(beneficio) : 1;
+                } else if (tipoFamilia === 'bonificacion') {
+                    let paso = parseInt(reglaDominante.cantidad_paso, 10);
+                    let regaloPorBloque = (beneficio >= 1) ? Math.floor(beneficio) : 1;
 
-    if (cantNum >= min) {
-        if (!isNaN(paso) && paso > 0) {
-            let bloques = Math.floor(cantNum / paso);
-            propuesta.regalosCalculados = bloques * regaloPorBloque;
-        } else {
-            propuesta.regalosCalculados = regaloPorBloque;
-        }
-    }
+                    if (cantNum >= min) {
+                        if (!isNaN(paso) && paso > 0) {
+                            let bloques = Math.floor(cantNum / paso);
+                            propuesta.regalosCalculados = bloques * regaloPorBloque;
+                        } else {
+                            propuesta.regalosCalculados = regaloPorBloque;
+                        }
+                    }
 
-    if (propuesta.regalosCalculados > 0) {
-        if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
-            propuesta.modoBonificacion = 'eleccion_libre';
-            propuesta.mensaje = 'Obsequio Libre Elección: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS a elegir';
-        } else if (reglaDominante.producto_bonificacion_id) {
-            propuesta.modoBonificacion = 'producto_fijo';
-            let nombreRegalo = (reglaDominante.producto_bonificado && reglaDominante.producto_bonificado.nombre)
-                ? reglaDominante.producto_bonificado.nombre
-                : 'Producto #' + reglaDominante.producto_bonificacion_id;
-            propuesta.mensaje = 'Obsequio Cruzado: ' + propuesta.regalosCalculados + ' x ' + nombreRegalo + ' GRATIS';
-        } else {
-            propuesta.modoBonificacion = 'mismo_producto';
-            propuesta.mensaje = 'Bonificación: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS incluidas';
-        }
-    }
-}
-
+                    if (propuesta.regalosCalculados > 0) {
+                        if (reglaDominante.tipo_beneficio === 'eleccion_libre') {
+                            propuesta.modoBonificacion = 'eleccion_libre';
+                            propuesta.mensaje = 'Obsequio Libre Elección: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS a elegir';
+                        } else if (reglaDominante.producto_bonificacion_id) {
+                            propuesta.modoBonificacion = 'producto_fijo';
+                            let nombreRegalo = (reglaDominante.producto_bonificado && reglaDominante.producto_bonificado.nombre)
+                                ? reglaDominante.producto_bonificado.nombre
+                                : 'Producto #' + reglaDominante.producto_bonificacion_id;
+                            propuesta.mensaje = 'Obsequio Cruzado: ' + propuesta.regalosCalculados + ' x ' + nombreRegalo + ' GRATIS';
+                        } else {
+                            propuesta.modoBonificacion = 'mismo_producto';
+                            propuesta.mensaje = 'Bonificación: ' + propuesta.regalosCalculados + ' unidad(es) GRATIS incluidas';
+                        }
+                    }
+                }
 
                 resultado.propuestasPorFamilia[tipoFamilia] = propuesta;
             }
@@ -716,6 +687,7 @@
 
         return resultado;
     }
+
     function actualizarContabilidadSegunModo() {
         let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
         let modo = radioActivo ? radioActivo.value : 'A';
@@ -725,16 +697,10 @@
         } else if (modo === 'M') {
             sumarArreglosInput(formulas, monto);
         } else if (modo === 'F') {
-            $('#impuesto').val(IVA);
+            $('#MontoFolio').val(total.toFixed(2));
+            construirsumarCC(idcuenta);
+            validarCuadreContable();
         }
-    }
-
-    function crearInputOculto(nombreCampo, valor) {
-        let inp = document.createElement('input');
-        inp.type = 'hidden';
-        inp.name = nombreCampo;
-        inp.value = valor;
-        return inp;
     }
 
     function recalcularYRedibujarVenta() {
@@ -746,6 +712,8 @@
         cantidadarticulos = 0;
         cont = 0;
 
+        let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
+        let modoActual = radioActivo ? radioActivo.value : 'A';
         let pausarPorConfirmacion = false;
         let cuposLibreEleccionActivos = {};
 
@@ -755,7 +723,10 @@
             let idProdStr = String(idProd).trim();
             let cantAcumulada = parseInt(Cantidad[index], 10);
             let precioBase = parseFloat(precioventa[index]);
-            let descManual = parseFloat(Descuento[index]) || 0;
+            // Toma el descuento manual puro (si no existe el arreglo, cae a Descuento[index] solo cuando no hubo promos previas)
+            let descManual = (typeof DescuentoManual !== 'undefined' && DescuentoManual[index] !== undefined)
+                ? (parseFloat(DescuentoManual[index]) || 0)
+                : (parseFloat(Descuento[index]) || 0);
             let nameProd = nombre[index];
 
             let optionItem = $("#producto_id option").filter(function() {
@@ -847,16 +818,18 @@
             });
 
             if (pausarPorConfirmacion) return false;
+
             let costoTotalOrdinarioLista = precioBase * cantAcumulada;
             let unidadesACobrarNetas = Math.max(0, cantAcumulada - unidadesRegaloMismoProducto);
 
-            let descuentoExtra = (tagsPromosAplicadas.length > 0) ? descuentosEfectivoCascada : descManual;
+            // SUMA AMBOS: Descuento automático de promoción + Descuento manual ingresado en el input
+            let descuentoExtra = descuentosEfectivoCascada + descManual;
             let subtotalCalculadoRenglon = Math.max(0, round(unidadesACobrarNetas * precioUnitarioCascada) - descuentoExtra);
             let descuentoTotalAhorrado = Math.max(0, round(costoTotalOrdinarioLista - subtotalCalculadoRenglon));
 
             subtotal[index] = subtotalCalculadoRenglon;
             Descuento[index] = descuentoTotalAhorrado;
-            subiva[index] = CalcularFormula(formula, subtotalCalculadoRenglon);
+            subiva[index] = (modoActual === 'F') ? 0 : CalcularFormula(formula, subtotalCalculadoRenglon);
 
             sumas += cantAcumulada;
             total += subtotalCalculadoRenglon;
@@ -881,6 +854,12 @@
                 sm.className = 'text-success d-block fw-bold';
                 sm.textContent = '✓ Promo: ' + tagsPromosAplicadas.join(' + ');
                 tdProd.appendChild(sm);
+            }
+            if (descManual > 0) {
+                let smDesc = document.createElement('small');
+                smDesc.className = 'text-primary d-block';
+                smDesc.textContent = '• Descuento manual: -Q.' + descManual.toFixed(2);
+                tdProd.appendChild(smDesc);
             }
             if (unidadesRegaloMismoProducto > 0) {
                 let bg = document.createElement('small');
@@ -1016,18 +995,32 @@
         });
 
         total = round(total);
-        IVA = CalcularFormula(formula, total);
 
-        $('#sumas').html(sumas);
-        $('#IVA').html(IVA);
-        $('#total').html(total.toFixed(2));
-        $('#impuesto').val(IVA);
-        $('#inputTotal').val(total);
-        $('#MontoFolio').val(total.toFixed(2));
+        if (modoActual === 'F') {
+            let impManual = parseFloat($('#impuesto').val()) || 0;
+            if (impManual > total) {
+                impManual = total;
+                $('#impuesto').val(total.toFixed(2));
+            }
+            IVA = impManual;
+            $('#sumas').html(sumas);
+            $('#total').html(total.toFixed(2));
+            $('#inputTotal').val(total);
+            $('#MontoFolio').val(total.toFixed(2));
+            validarCuadreContable();
+        } else {
+            IVA = CalcularFormula(formula, total);
+            $('#sumas').html(sumas);
+            $('#total').html(total.toFixed(2));
+            $('#impuesto').val(IVA);
+            $('#inputTotal').val(total);
+            $('#MontoFolio').val(total.toFixed(2));
+            actualizarContabilidadSegunModo();
+        }
 
-        actualizarContabilidadSegunModo();
         disableButtons();
     }
+
     window.abrirModalBonificacion = function(claveCupo, origenId, origenNombre, maxUnidades) {
         let yaElegidas = bonificacionesElegidas
             .filter(b => b.claveCupo === claveCupo)
@@ -1194,392 +1187,21 @@
         bonificacionesElegidas.splice(idxBonif, 1);
         recalcularYRedibujarVenta();
     };
+    // =========================================================================
+    // 3. CARGA INICIAL Y GESTIÓN DE PRODUCTOS
+    // =========================================================================
 
-    function agregarProductoAutomatico() {
-        var ventacabecera = @json($ventacabecera ?? []);
-        if (!ventacabecera || ventacabecera.length === 0) return;
-
-        cargandoPreventa = true;
-
-        ventacabecera.forEach(function(item) {
-            idventacabecera = item.idventa;
-            let idProducto = productoKey(item.producto_id);
-            let cant = parseInt(item.cantidad, 10);
-            let desc = parseFloat(item.descuento) || 0;
-            let precioVenta = parseFloat(item.precio_venta);
-            if (item.formula) formula = item.formula;
-
-            producto.push(idProducto);
-            Cantidad.push(cant);
-            precioventa.push(precioVenta);
-            Descuento.push(desc);
-            reglasGuardadas.push(item.fkRegla || '');
-            nombre.push(item.nameProducto);
-            subtotal.push(0);
-            subiva.push(0);
-        });
-
-        recalcularYRedibujarVenta();
-        cargandoPreventa = false;
-    }
-    function agregarProducto(e) {
-        if (e) {
-            e.preventDefault();
-            e.stopImmediatePropagation();
-        }
-
-        let rawValue = document.getElementById('producto_id').value;
-        if (!rawValue || rawValue === "") {
-            showModal('Seleccione un producto primero');
-            return false;
-        }
-
-        let comprobante = document.getElementById('comprobante_id').value;
-        if (comprobante === "") {
-            alert("Por favor, seleccione un comprobante.");
-            return false;
-        }
-
-        let idProducto = productoKey(rawValue.split('-')[0]);
-        let optionActiva = $('#producto_id').find('option:selected');
-        let nameProducto = optionActiva.text().split(' - ')[0].trim();
-
-        let cantNum = parseInt($('#cantidad').val(), 10);
-        let precioBase = parseFloat($('#precio_venta').val());
-        let descManual = parseFloat($('#descuento').val()) || 0;
-        let stockNum = parseInt($('#stock').val(), 10);
-
-        if (isNaN(cantNum) || cantNum <= 0) {
-            showModal('Ingrese una cantidad válida mayor a 0');
-            return false;
-        }
-
-        let indexExiste = producto.indexOf(idProducto);
-        if (indexExiste !== -1) {
-            let nuevaCantidadTotal = parseInt(Cantidad[indexExiste], 10) + cantNum;
-            if (nuevaCantidadTotal > stockNum) {
-                showModal('La cantidad acumulada supera el stock disponible');
-                return false;
-            }
-            Cantidad[indexExiste] = nuevaCantidadTotal;
-            Descuento[indexExiste] += descManual;
-        } else {
-            if (cantNum > stockNum) {
-                showModal('La cantidad supera el stock disponible');
-                return false;
-            }
-            producto.push(idProducto);
-            nombre.push(nameProducto);
-            Cantidad.push(cantNum);
-            precioventa.push(precioBase);
-            Descuento.push(descManual);
-            reglasGuardadas.push('');
-            subtotal.push(0);
-            subiva.push(0);
-        }
-
-        recalcularYRedibujarVenta();
-        limpiarCampos();
-    }
-
-    function eliminarProducto(indice) {
-        producto.splice(indice, 1);
-        nombre.splice(indice, 1);
-        Cantidad.splice(indice, 1);
-        precioventa.splice(indice, 1);
-        Descuento.splice(indice, 1);
-        reglasGuardadas.splice(indice, 1);
-        subtotal.splice(indice, 1);
-        subiva.splice(indice, 1);
-
-        recalcularYRedibujarVenta();
-    }
-
-    function agregarCuentaC() {
-        let idDocumento = document.getElementById('cuentacontable_id').value;
-        let select = document.getElementById('cuentacontable_id');
-        let NombreDocumento = select.options[select.selectedIndex].text;
-        let Naturaleza = document.getElementById('Naturaleza').value;
-        let Monto = parseFloat($('#valorminimo').val()) || 0;
-
-        if (idDocumento === "") {
-            alert("Por favor, seleccione una Cuenta Contable.");
-            return false;
-        }
-        if (Naturaleza === "") {
-            alert("Por favor, elija la Naturaleza (Debe/Haber).");
-            return false;
-        }
-        if (Monto <= 0) {
-            alert("Por favor, el valor debe de ser mayor a cero.");
-            return false;
-        }
-
-        idcuenta[contcc] = idDocumento;
-        cuenta[contcc] = NombreDocumento;
-        monto[contcc] = Monto;
-        tipo[contcc] = Naturaleza;
-        contcc++;
-
-        validarCuadreContable();
-        construirsumarCC(idcuenta);
-
-        $('#valorminimo').val(0);
-        $('#Naturaleza').selectpicker('val', '');
-    }
-
-    function validarCuadreContable() {
-        let debeacum = 0;
-        let haberacum = 0;
-
-        for (let i = 0; i < idcuenta.length; i++) {
-            if (tipo[i] === "D") debeacum += Number(monto[i] || 0);
-            if (tipo[i] === "H") haberacum += Number(monto[i] || 0);
-        }
-
-        debeacum = round(debeacum);
-        haberacum = round(haberacum);
-
-        let msjEl = document.getElementById("msj");
-        if (haberacum !== debeacum) {
-            msjEl.textContent = "⚠️ Los montos Debe y Haber sumados deben de coincidir.";
-            msjEl.style.color = "red";
-            return false;
-        } else if (haberacum !== round(total)) {
-            msjEl.textContent = "⚠️ Los montos Debe y Haber deben coincidir con el Total del documento.";
-            msjEl.style.color = "red";
-            return false;
-        } else {
-            msjEl.textContent = "";
-            return true;
-        }
-    }
-    function construirsumarCC(arr1) {
-        var tableBody = $('#detalle_tbody');
-        tableBody.empty();
-
-        $.each(arr1, function(index) {
-            let tr = document.createElement('tr');
-            tr.id = 'filaCC' + index;
-
-            tr.appendChild(document.createElement('td'));
-
-            let tdId = document.createElement('td');
-            tdId.appendChild(crearInputOculto('arrayidcuenta[]', idcuenta[index]));
-            tr.appendChild(tdId);
-
-            let tdNom = document.createElement('td');
-            tdNom.textContent = cuenta[index];
-            tr.appendChild(tdNom);
-
-            let tdForm = document.createElement('td');
-            tdForm.className = 'small-text';
-            tdForm.textContent = 'N/A';
-            tr.appendChild(tdForm);
-
-            let tdMonto = document.createElement('td');
-            let inpMonto = document.createElement('input');
-            inpMonto.name = 'arraymonto[]';
-            inpMonto.type = 'number';
-            inpMonto.step = '0.01';
-            inpMonto.className = 'form-control input-monto-cc';
-            inpMonto.dataset.index = index;
-            inpMonto.value = monto[index];
-            tdMonto.appendChild(inpMonto);
-            tr.appendChild(tdMonto);
-
-            let tdTipo = document.createElement('td');
-            let inpTipo = document.createElement('input');
-            inpTipo.name = 'arraytipomovimiento[]';
-            inpTipo.type = 'text';
-            inpTipo.className = 'form-control';
-            inpTipo.value = tipo[index];
-            inpTipo.readOnly = true;
-            tdTipo.appendChild(inpTipo);
-            tr.appendChild(tdTipo);
-
-            let tdDel = document.createElement('td');
-            let btnDel = document.createElement('button');
-            btnDel.type = 'button';
-            btnDel.className = 'btn btn-danger btn-sm';
-            btnDel.innerHTML = '<i class="fa-solid fa-trash"></i>';
-            btnDel.onclick = function() { eliminarCC(index); };
-            tdDel.appendChild(btnDel);
-            tr.appendChild(tdDel);
-
-            tableBody.append(tr);
-        });
-        $('#impuesto').val(IVA);
-    }
-
-    function eliminarCC(indice) {
-        idcuenta.splice(indice, 1);
-        cuenta.splice(indice, 1);
-        monto.splice(indice, 1);
-        tipo.splice(indice, 1);
-        contcc--;
-        construirsumarCC(idcuenta);
-        validarCuadreContable();
-    }
-
-    function sumarArreglos(arr1, arr2) {
-        let resultados = [];
-        var tableBody = $('#detalle_tbody');
-        tableBody.empty();
-
-        for (let i = 0; i < arr1.length; i++) {
-            if (!arr1[i]) continue;
-            let formulaEvaluada = arr1[i].replace(/A/g, total);
-            let resultado = parseFloat(math.evaluate(formulaEvaluada).toFixed(2));
-            arr2[i] = resultado;
-            resultados.push(resultado);
-        }
-
-        $.each(arr1, function(index) {
-            if (!arr1[index]) return;
-            let tr = document.createElement('tr');
-
-            tr.appendChild(document.createElement('td'));
-
-            let tdId = document.createElement('td');
-            tdId.appendChild(crearInputOculto('arrayidcuenta[]', idcuenta[index]));
-            tr.appendChild(tdId);
-
-            let tdNom = document.createElement('td');
-            tdNom.textContent = cuenta[index];
-            tr.appendChild(tdNom);
-
-            let tdForm = document.createElement('td');
-            tdForm.className = 'small-text';
-            tdForm.textContent = formulas[index];
-            tr.appendChild(tdForm);
-
-            let tdMonto = document.createElement('td');
-            let inpMonto = document.createElement('input');
-            inpMonto.name = 'arraymonto[]';
-            inpMonto.className = 'form-control';
-            inpMonto.value = resultados[index];
-            inpMonto.readOnly = true;
-            tdMonto.appendChild(inpMonto);
-            tr.appendChild(tdMonto);
-
-            let tdTipo = document.createElement('td');
-            let inpTipo = document.createElement('input');
-            inpTipo.name = 'arraytipomovimiento[]';
-            inpTipo.type = 'text';
-            inpTipo.className = 'form-control';
-            inpTipo.value = tipo[index];
-            inpTipo.readOnly = true;
-            tdTipo.appendChild(inpTipo);
-            tr.appendChild(tdTipo);
-
-            tr.appendChild(document.createElement('td'));
-
-            tableBody.append(tr);
-            monto[index] = resultados[index];
-        });
-
-        $('#impuesto').val(IVA);
-        return resultados;
-    }
-
-    function sumarArreglosInput(arr1, arr2) {
-        let resultados = [];
-        var tableBody = $('#detalle_tbody');
-        tableBody.empty();
-
-        for (let i = 0; i < arr1.length; i++) {
-            if (!arr1[i]) continue;
-            let formulaEvaluada = arr1[i].replace(/A/g, total);
-            let resultado = parseFloat(math.evaluate(formulaEvaluada).toFixed(2));
-            arr2[i] = resultado;
-            resultados.push(resultado);
-        }
-
-        $.each(arr1, function(index) {
-            if (!arr1[index]) return;
-            let tr = document.createElement('tr');
-
-            tr.appendChild(document.createElement('td'));
-
-            let tdId = document.createElement('td');
-            tdId.appendChild(crearInputOculto('arrayidcuenta[]', idcuenta[index]));
-            tr.appendChild(tdId);
-
-            let tdNom = document.createElement('td');
-            tdNom.textContent = cuenta[index];
-            tr.appendChild(tdNom);
-
-            let tdForm = document.createElement('td');
-            tdForm.className = 'small-text';
-            tdForm.textContent = 'N/A';
-            tr.appendChild(tdForm);
-
-            let tdMonto = document.createElement('td');
-            let inpMonto = document.createElement('input');
-            inpMonto.name = 'arraymonto[]';
-            inpMonto.type = 'number';
-            inpMonto.step = '0.01';
-            inpMonto.className = 'form-control input-monto-cc';
-            inpMonto.dataset.index = index;
-            inpMonto.value = resultados[index];
-            tdMonto.appendChild(inpMonto);
-            tr.appendChild(tdMonto);
-
-            let tdTipo = document.createElement('td');
-            let inpTipo = document.createElement('input');
-            inpTipo.name = 'arraytipomovimiento[]';
-            inpTipo.type = 'text';
-            inpTipo.className = 'form-control';
-            inpTipo.value = tipo[index];
-            inpTipo.readOnly = true;
-            tdTipo.appendChild(inpTipo);
-            tr.appendChild(tdTipo);
-
-            tr.appendChild(document.createElement('td'));
-
-            tableBody.append(tr);
-            monto[index] = resultados[index];
-        });
-
-        $('#impuesto').val(IVA);
-        return resultados;
-    }
-
-    function crearNuevoDiv() {
-        const nuevoDiv = document.createElement('div');
-        nuevoDiv.className = 'row g-2 mb-3 p-2 border rounded bg-light';
-
-        let opcionesCuentas = '';
-        @foreach ($cuentasContables as $item)
-            opcionesCuentas += '<option value="{{ $item->id }}">{{ $item->formula }}-{{ $item->nombre }}</option>';
-        @endforeach
-
-        nuevoDiv.innerHTML = [
-            '<div class="col-12">',
-            '<select id="cuentacontable_id" name="cuentacontable_id" class="form-control selectpicker" data-live-search="true" data-size="5" title="Busque una Cuenta Contable aquí">',
-            opcionesCuentas,
-            '</select></div>',
-            '<div class="col-md-6">',
-            '<select id="Naturaleza" name="Naturaleza" class="form-control selectpicker" data-size="2" title="Elija Naturaleza">',
-            '<option value="D">Debe</option><option value="H">Haber</option>',
-            '</select></div>',
-            '<div class="col-md-6">',
-            '<input type="number" id="valorminimo" name="valorminimo" class="form-control" step="0.01" placeholder="Monto">',
-            '</div>',
-            '<div class="col-12 text-end">',
-            '<button id="btn_agregarCC" onclick="agregarCuentaC()" class="btn btn-primary btn-sm" type="button">Agregar Cuenta</button>',
-            '</div>'
-        ].join('');
-
-        return nuevoDiv;
-    }
     function CalcularFormula(formulalocal, montoA) {
         if (!formulalocal || formulalocal === "" || formulalocal === "0") return 0;
         try {
-            let formulaEval = formulalocal.replace(/A/g, montoA);
-            let res = math.evaluate(formulaEval);
-            return (res !== undefined && res !== null && !isNaN(res)) ? parseFloat(res.toFixed(2)) : 0;
+            let expr = String(formulalocal)
+                .replace(/(\d+(\.\d+)?)%/g, '($1/100)')
+                .replace(/A/g, `(${montoA})`);
+            let res = math.evaluate(expr);
+            if (typeof res === 'object' && res.hasOwnProperty('value')) {
+                res = res.value;
+            }
+            return (res !== undefined && res !== null && !isNaN(res)) ? parseFloat(Number(res).toFixed(2)) : 0;
         } catch (error) {
             return 0;
         }
@@ -1602,6 +1224,113 @@
         } else {
             $('#info_lote_guia').text("");
         }
+    }
+
+    function ProductoSelect(idProducto) {
+        $('#producto_id').selectpicker('val', idProducto.toString());
+        $('#producto_id').trigger('change');
+    }
+
+        // Asegúrate de tener esta variable declarada junto a let Descuento = []; al inicio del script:
+    // let DescuentoManual = [];
+
+    function agregarProductoAutomatico() {
+        var ventacabecera = @json($ventacabecera ?? []);
+        if (!ventacabecera || ventacabecera.length === 0) return;
+
+        cargandoPreventa = true;
+
+        ventacabecera.forEach(function(item) {
+            idventacabecera = item.idventa;
+            let idProducto = productoKey(item.producto_id);
+            let cant = parseInt(item.cantidad, 10);
+            let desc = parseFloat(item.descuento) || 0;
+            let precioVenta = parseFloat(item.precio_venta);
+            if (item.formula) formula = item.formula;
+
+            producto.push(idProducto);
+            Cantidad.push(cant);
+            precioventa.push(precioVenta);
+            Descuento.push(desc);
+            // Si no venía asociada a una regla promocional, el descuento guardado es manual
+            DescuentoManual.push(!item.fkRegla ? desc : 0);
+            reglasGuardadas.push(item.fkRegla || '');
+            nombre.push(item.nameProducto);
+            subtotal.push(0);
+            subiva.push(0);
+        });
+
+        recalcularYRedibujarVenta();
+        cargandoPreventa = false;
+    }
+
+    function agregarProducto(e) {
+        if (e) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+        }
+
+        let rawValue = document.getElementById('producto_id').value;
+        if (!rawValue || rawValue === "") {
+            showModal('Seleccione un producto primero');
+            return false;
+        }
+
+        let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
+        let modoActual = radioActivo ? radioActivo.value : 'A';
+        let comprobante = document.getElementById('comprobante_id').value;
+
+        if (comprobante === "" && modoActual !== 'F') {
+            alert("Por favor, seleccione un comprobante.");
+            return false;
+        }
+
+        let idProducto = productoKey(rawValue.split('-')[0]);
+        let optionActiva = $('#producto_id').find('option:selected');
+        let nameProducto = optionActiva.text().split(' - ')[0].trim();
+
+        let cantNum = parseInt($('#cantidad').val(), 10);
+        let precioBase = parseFloat($('#precio_venta').val());
+        let descManual = parseFloat($('#descuento').val()) || 0;
+        let stockNum = parseInt($('#stock').val(), 10);
+
+        if (isNaN(cantNum) || cantNum <= 0) {
+            showModal('Ingrese una cantidad válida mayor a 0');
+            return false;
+        }
+        if (descManual < 0) {
+            showModal('El descuento no puede ser negativo');
+            return false;
+        }
+
+        let indexExiste = producto.indexOf(idProducto);
+        if (indexExiste !== -1) {
+            let nuevaCantidadTotal = parseInt(Cantidad[indexExiste], 10) + cantNum;
+            if (nuevaCantidadTotal > stockNum) {
+                showModal('La cantidad acumulada supera el stock disponible');
+                return false;
+            }
+            Cantidad[indexExiste]        = nuevaCantidadTotal;
+            DescuentoManual[indexExiste] = (parseFloat(DescuentoManual[indexExiste]) || 0) + descManual;
+            Descuento[indexExiste]       = DescuentoManual[indexExiste];
+        } else {
+            if (cantNum > stockNum) {
+                showModal('La cantidad supera el stock disponible');
+                return false;
+            }
+            producto.push(idProducto);
+            nombre.push(nameProducto);
+            Cantidad.push(cantNum);
+            precioventa.push(precioBase);
+            DescuentoManual.push(descManual);
+            Descuento.push(descManual);
+            reglasGuardadas.push('');
+            subtotal.push(0);
+            subiva.push(0);
+        }
+
+        recalcularYRedibujarVenta();
+        limpiarCampos();
     }
 
     function agregarProductoScanner(sku, cantidadAñadir = 1) {
@@ -1638,6 +1367,7 @@
                     nombre.push(nameProducto);
                     Cantidad.push(cantidadAñadir);
                     precioventa.push(precioVentaBase);
+                    DescuentoManual.push(0);
                     Descuento.push(0);
                     reglasGuardadas.push('');
                     subtotal.push(0);
@@ -1650,17 +1380,44 @@
         });
     }
 
-    function ProductoSelect(idProducto) {
-        $('#producto_id').selectpicker('val', idProducto.toString());
-        $('#producto_id').trigger('change');
+    function eliminarProducto(indice) {
+        producto.splice(indice, 1);
+        nombre.splice(indice, 1);
+        Cantidad.splice(indice, 1);
+        precioventa.splice(indice, 1);
+        DescuentoManual.splice(indice, 1);
+        Descuento.splice(indice, 1);
+        reglasGuardadas.splice(indice, 1);
+        subtotal.splice(indice, 1);
+        subiva.splice(indice, 1);
+
+        recalcularYRedibujarVenta();
     }
 
     function cancelarVenta() {
         $('#tabla_detalle_tbody').html('<tr><th></th><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>');
+        $('#detalle_tbody').empty();
         promocionesAceptadas = {};
         bonificacionesElegidas = [];
-        producto = []; nombre = []; Cantidad = []; precioventa = []; Descuento = []; reglasGuardadas = []; subtotal = []; subiva = [];
-        cont = 0; sumas = 0; IVA = 0; total = 0;
+        producto = [];
+        nombre = [];
+        Cantidad = [];
+        precioventa = [];
+        DescuentoManual = [];
+        Descuento = [];
+        reglasGuardadas = [];
+        subtotal = [];
+        subiva = [];
+        idcuenta = [];
+        cuenta = [];
+        monto = [];
+        tipo = [];
+        tipoArqueoArr = [];
+        cont = 0;
+        contcc = 0;
+        sumas = 0;
+        IVA = 0;
+        total = 0;
 
         $('#sumas').html(0);
         $('#total').html('0.00');
@@ -1703,28 +1460,394 @@
         num = num.toString().split('e');
         return signo * (num[0] + 'e' + (num[1] ? (+num[1] - decimales) : -decimales));
     }
-    function actualizarClientes() {
-        $.ajax({
-            url: "{{ route('client.obtener') }}",
-            method: 'GET',
-            success: function(response) {
-                var $select = $('#cliente_id');
-                $select.html('').selectpicker('destroy');
-                response.forEach(function(cliente) {
-                    $select.append('<option value="' + cliente.id + '">' +
-                        (cliente.persona.numero_documento || '') + ' - ' +
-                        (cliente.persona.razon_social || 'Sin Razón Social') + '</option>');
-                });
-                $select.selectpicker();
-            }
+
+    window.iniciarScanner = function(tipo = "barra") {
+        if (typeof Html5Qrcode === 'undefined') {
+            Swal.fire('Error', 'La librería html5-qrcode no se cargó correctamente.', 'error');
+            return;
+        }
+        if (escaneando) return;
+        scanner = new Html5Qrcode("reader");
+        escaneando = true;
+        scanner.start(
+            { facingMode: "environment" },
+            { fps: 10, qrbox: tipo === "barra" ? { width: 250, height: 150 } : 250 },
+            (codigo) => {
+                window.StopScanner();
+                agregarProductoScanner(codigo, 1);
+            },
+            () => {}
+        ).catch(() => { escaneando = false; scanner = null; });
+    };
+
+    window.StopScanner = function() {
+        if (!scanner || !escaneando) return;
+        scanner.stop().then(() => { escaneando = false; scanner = null; }).catch(() => {});
+    };
+
+    // =========================================================================
+    // 4. CONTABILIDAD DE FOLIO (MODOS A / M / F) Y TIPO ARQUEO
+    // =========================================================================
+    function agregarCuentaC() {
+        let idDocumento = document.getElementById('cuentacontable_id').value;
+        let select = document.getElementById('cuentacontable_id');
+        let NombreDocumento = select && select.selectedIndex >= 0 ? select.options[select.selectedIndex].text : '';
+        let Naturaleza = document.getElementById('Naturaleza').value;
+        let TipoArqueo = document.getElementById('tipo_arqueo') ? document.getElementById('tipo_arqueo').value : 'NO_APLICA';
+        let Monto = parseFloat($('#valorminimo').val()) || 0;
+
+        if (idDocumento === "") {
+            alert("Por favor, seleccione una Cuenta Contable.");
+            return false;
+        }
+        if (Naturaleza === "") {
+            alert("Por favor, elija la Naturaleza (Debe/Haber).");
+            return false;
+        }
+        if (Monto <= 0) {
+            alert("Por favor, el valor debe de ser mayor a cero.");
+            return false;
+        }
+
+        let idx = idcuenta.length;
+        idcuenta[idx]      = idDocumento;
+        cuenta[idx]        = NombreDocumento.trim();
+        monto[idx]         = Monto;
+        tipo[idx]          = Naturaleza;
+        tipoArqueoArr[idx] = TipoArqueo;
+        contcc = idcuenta.length;
+
+        validarCuadreContable();
+        construirsumarCC(idcuenta);
+
+        $('#valorminimo').val(0);
+        $('#cuentacontable_id').selectpicker('val', '');
+        $('#Naturaleza').selectpicker('val', '');
+        if ($('#tipo_arqueo').length) $('#tipo_arqueo').val('NO_APLICA');
+    }
+
+    function validarCuadreContable() {
+        let debeacum = 0;
+        let haberacum = 0;
+
+        for (let i = 0; i < idcuenta.length; i++) {
+            if (tipo[i] === "D") debeacum += Number(monto[i] || 0);
+            if (tipo[i] === "H") haberacum += Number(monto[i] || 0);
+        }
+
+        debeacum = round(debeacum);
+        haberacum = round(haberacum);
+
+        let msjEl = document.getElementById("msj");
+        if (!msjEl) return false;
+
+        if (haberacum !== debeacum) {
+            msjEl.textContent = "⚠️ Los montos Debe y Haber sumados deben de coincidir.";
+            msjEl.style.color = "red";
+            return false;
+        } else if (haberacum !== round(total)) {
+            msjEl.textContent = "⚠️ Los montos Debe y Haber deben coincidir con el Total del documento (Q. " + total.toFixed(2) + ").";
+            msjEl.style.color = "red";
+            return false;
+        } else {
+            msjEl.textContent = "✅ Folio cuadrado correctamente.";
+            msjEl.style.color = "green";
+            return true;
+        }
+    }
+    window.addEventListener('pageshow', function(event) {
+    if (event.persisted) {
+        window.location.reload();
+    }
+});
+
+
+    function construirsumarCC(arr1) {
+        var tableBody = $('#detalle_tbody');
+        tableBody.empty();
+
+        $.each(arr1, function(index) {
+            let arqueoVal   = tipoArqueoArr[index] || 'NO_APLICA';
+            let arqueoTexto = (arqueoVal === 'NO_APLICA') ? 'No aplica' : arqueoVal;
+            let badgeClase  = (arqueoVal === 'NO_APLICA') ? 'bg-secondary' : 'bg-success';
+
+            let tr = document.createElement('tr');
+            tr.id = 'filaCC' + index;
+            tr.innerHTML = [
+                '<td></td>',
+                '<td><input name="arrayidcuenta[]" type="hidden" value="' + idcuenta[index] + '"></td>',
+                '<td>' + cuenta[index] + '</td>',
+                '<td class="small-text">N/A</td>',
+                '<td><input name="arraymonto[]" type="number" step="0.01" class="form-control input-monto-cc" data-index="' + index + '" value="' + monto[index] + '"></td>',
+                '<td><input name="arraytipomovimiento[]" type="text" class="form-control" value="' + tipo[index] + '" readonly></td>',
+                '<td><input name="arraytipo_arqueo[]" type="hidden" value="' + arqueoVal + '"><span class="badge ' + badgeClase + '">' + arqueoTexto + '</span></td>',
+                '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarCC(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>'
+            ].join('');
+            tableBody.append(tr);
         });
     }
 
+
+
+    function eliminarCC(indice) {
+        idcuenta.splice(indice, 1);
+        cuenta.splice(indice, 1);
+        monto.splice(indice, 1);
+        tipo.splice(indice, 1);
+        tipoArqueoArr.splice(indice, 1);
+        contcc = idcuenta.length;
+        construirsumarCC(idcuenta);
+        validarCuadreContable();
+    }
+
+    function sumarArreglos(arr1, arr2) {
+        let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
+        if (radioActivo && radioActivo.value === 'F') {
+            construirsumarCC(idcuenta);
+            validarCuadreContable();
+            return;
+        }
+
+        let resultados = [];
+        var tableBody = $('#detalle_tbody');
+        tableBody.empty();
+
+        for (let i = 0; i < arr1.length; i++) {
+            if (!arr1[i]) continue;
+            let resultado = CalcularFormula(arr1[i], total);
+            arr2[i] = resultado;
+            resultados.push(resultado);
+        }
+
+        $.each(arr1, function(index) {
+            if (!arr1[index]) return;
+            let arqueoVal   = tipoArqueoArr[index] || 'NO_APLICA';
+            let arqueoTexto = (arqueoVal === 'NO_APLICA') ? 'No aplica' : arqueoVal;
+            let badgeClase  = (arqueoVal === 'NO_APLICA') ? 'bg-secondary' : 'bg-success';
+
+            let tr = document.createElement('tr');
+            tr.innerHTML = [
+                '<td></td>',
+                '<td><input name="arrayidcuenta[]" type="hidden" value="' + idcuenta[index] + '"></td>',
+                '<td>' + cuenta[index] + '</td>',
+                '<td class="small-text">' + formulas[index] + '</td>',
+                '<td><input name="arraymonto[]" class="form-control" value="' + resultados[index] + '" readonly></td>',
+                '<td><input name="arraytipomovimiento[]" type="text" class="form-control" value="' + tipo[index] + '" readonly></td>',
+                '<td><input name="arraytipo_arqueo[]" type="hidden" value="' + arqueoVal + '"><span class="badge ' + badgeClase + '">' + arqueoTexto + '</span></td>',
+                '<td></td>'
+            ].join('');
+            tableBody.append(tr);
+            monto[index] = resultados[index];
+        });
+
+        $('#impuesto').val(IVA);
+        return resultados;
+    }
+
+    function sumarArreglosInput(arr1, arr2) {
+        let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
+        if (radioActivo && radioActivo.value === 'F') {
+            construirsumarCC(idcuenta);
+            validarCuadreContable();
+            return;
+        }
+
+        let resultados = [];
+        var tableBody = $('#detalle_tbody');
+        tableBody.empty();
+
+        for (let i = 0; i < arr1.length; i++) {
+            if (!arr1[i]) continue;
+            let resultado = CalcularFormula(arr1[i], total);
+            arr2[i] = resultado;
+            resultados.push(resultado);
+        }
+
+        $.each(arr1, function(index) {
+            if (!arr1[index]) return;
+            let arqueoVal   = tipoArqueoArr[index] || 'NO_APLICA';
+            let arqueoTexto = (arqueoVal === 'NO_APLICA') ? 'No aplica' : arqueoVal;
+            let badgeClase  = (arqueoVal === 'NO_APLICA') ? 'bg-secondary' : 'bg-success';
+
+            let tr = document.createElement('tr');
+            tr.innerHTML = [
+                '<td></td>',
+                '<td><input name="arrayidcuenta[]" type="hidden" value="' + idcuenta[index] + '"></td>',
+                '<td>' + cuenta[index] + '</td>',
+                '<td class="small-text">' + (formulas[index] || 'N/A') + '</td>',
+                '<td><input name="arraymonto[]" type="number" step="0.01" class="form-control input-monto-cc" data-index="' + index + '" value="' + resultados[index] + '"></td>',
+                '<td><input name="arraytipomovimiento[]" type="text" class="form-control" value="' + tipo[index] + '" readonly></td>',
+                '<td><input name="arraytipo_arqueo[]" type="hidden" value="' + arqueoVal + '"><span class="badge ' + badgeClase + '">' + arqueoTexto + '</span></td>',
+                '<td><button class="btn btn-danger btn-sm" type="button" onClick="eliminarCC(' + index + ')"><i class="fa-solid fa-trash"></i></button></td>'
+            ].join('');
+            tableBody.append(tr);
+            monto[index] = resultados[index];
+        });
+
+        $('#impuesto').val(IVA);
+        validarCuadreContable();
+        return resultados;
+    }
+
+    function crearNuevoDiv() {
+        const nuevoDiv = document.createElement('div');
+        nuevoDiv.className = 'row g-2 mb-3 p-3 border rounded bg-light';
+
+        let opcionesCuentas = '';
+        @foreach ($cuentasContables as $item)
+            opcionesCuentas += '<option value="{{ $item->id }}">{{ $item->formula }} - {{ $item->nombre }}</option>';
+        @endforeach
+
+        nuevoDiv.innerHTML = [
+            '<div class="col-12">',
+                '<select id="cuentacontable_id" name="cuentacontable_id" class="form-control selectpicker" data-live-search="true" data-size="5" title="Busque una Cuenta Contable aquí">',
+                    opcionesCuentas,
+                '</select>',
+            '</div>',
+            '<div class="col-md-4">',
+                '<label class="form-label">Naturaleza:</label>',
+                '<select id="Naturaleza" name="Naturaleza" class="form-control selectpicker" data-size="2" title="Elija Naturaleza">',
+                    '<option value="D">Debe</option>',
+                    '<option value="H">Haber</option>',
+                '</select>',
+            '</div>',
+            '<div class="col-md-3">',
+                '<label class="form-label">Monto:</label>',
+                '<input type="number" id="valorminimo" name="valorminimo" class="form-control" step="0.01" placeholder="0.00">',
+            '</div>',
+            '<div class="col-md-5">',
+                '<label class="form-label fw-bold">Tipo Arqueo (Caja):</label>',
+                '<select id="tipo_arqueo" name="tipo_arqueo" class="form-select">',
+                    '<option value="NO_APLICA" selected>No aplica (Ingresos, IVA)</option>',
+                    '<option value="CE">CE - Efectivo Físico (Caja)</option>',
+                    '<option value="VO">VO - Otros Medios (POS / Bancos)</option>',
+                    '<option value="CC">CC - Ventas al Crédito (Clientes)</option>',
+                    '<option value="CH">CH - Cheques</option>',
+                    '<option value="VA">VA - Vales / Retenciones</option>',
+                    '<option value="OG">OG - Otros Gastos / Salidas</option>',
+                    '<option value="D">D - Descuentos / Diferencias</option>',
+                '</select>',
+            '</div>',
+            '<div class="col-12 text-end mt-2">',
+                '<button id="btn_agregarCC" onclick="agregarCuentaC()" class="btn btn-primary btn-sm" type="button">Agregar Cuenta</button>',
+            '</div>'
+        ].join('');
+
+        return nuevoDiv;
+    }
+
+    // =========================================================================
+    // 5. DOCUMENT READY, EVENTOS DE FOLIO Y CLIENTES
+    // =========================================================================
     $(document).ready(function() {
-        $('#producto_id').selectpicker();
+
+                $('#formVenta').on('submit', function(e) {
+            e.preventDefault();
+
+            if (guardandoVenta) {
+                return false;
+            }
+
+            // 1. Validar campos obligatorios de cabecera antes de enviar
+            let clienteId = $('#cliente_id').val();
+            if (!clienteId || clienteId === '') {
+                Swal.fire('Campo requerido', 'Por favor, seleccione un Cliente antes de contabilizar.', 'warning');
+                return false;
+            }
+
+            let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
+            let modoEnvio = radioActivo ? radioActivo.value : 'A';
+            let comprobanteId = $('#comprobante_id').val();
+
+            if ((!comprobanteId || comprobanteId === '') && modoEnvio !== 'F') {
+                Swal.fire('Campo requerido', 'Por favor, seleccione un Comprobante.', 'warning');
+                return false;
+            }
+
+            if (producto.length === 0) {
+                Swal.fire('Venta vacía', 'Debe agregar al menos un producto a la venta.', 'warning');
+                return false;
+            }
+
+            // 2. Validar cuadre contable en modos Manual (M) y Folio Manual (F)
+            if (modoEnvio === 'M' || modoEnvio === 'F') {
+                if (idcuenta.length === 0) {
+                    Swal.fire('Folio incompleto', 'Debe agregar al menos una cuenta contable al folio.', 'warning');
+                    return false;
+                }
+                if (!validarCuadreContable()) {
+                    Swal.fire('Folio descuadrado', 'Los montos Debe y Haber deben coincidir entre sí y con el Total de la venta (Q. ' + total.toFixed(2) + ').', 'error');
+                    return false;
+                }
+            }
+
+            if ($('#numero_comprobante').val().trim() === '') {
+                $('#numero_comprobante').val('0');
+            }
+
+            // 3. Envío por AJAX para NO perder el avance si el servidor devuelve algún error
+            guardandoVenta = true;
+            let $btnGuardar = $('#guardar');
+            $btnGuardar.prop('disabled', true);
+
+            let formData = new FormData(this);
+
+            $.ajax({
+                url: $(this).attr('action'),
+                method: 'POST',
+                data: formData,
+                processData: false,
+                contentType: false,
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': 'application/json'
+                },
+                beforeSend: function() {
+                    Swal.fire({
+                        title: 'Procesando venta...',
+                        text: 'Por favor espere',
+                        allowOutsideClick: false,
+                        didOpen: () => { Swal.showLoading(); }
+                    });
+                },
+                success: function(res) {
+                    guardandoVenta = false;
+                    Swal.fire('¡Éxito!', res.message || res.success || 'Venta contabilizada con éxito.', 'success')
+                        .then(() => {
+                            window.location.href = res.redirect_to || "{{ route('ventas.index') }}";
+                        });
+                },
+                error: function(xhr) {
+                    guardandoVenta = false;
+                    $btnGuardar.prop('disabled', false);
+
+                    let mensaje = 'Ocurrió un error al procesar la venta.';
+                    if (xhr.status === 422 && xhr.responseJSON && xhr.responseJSON.errors) {
+                        let errores = xhr.responseJSON.errors;
+                        mensaje = '<ul class="text-start mb-0">';
+                        $.each(errores, function(key, value) {
+                            mensaje += '<li>' + value[0] + '</li>';
+                        });
+                        mensaje += '</ul>';
+                    } else if (xhr.responseJSON && (xhr.responseJSON.error || xhr.responseJSON.message)) {
+                        mensaje = xhr.responseJSON.error || xhr.responseJSON.message;
+                    }
+
+                    Swal.fire({
+                        icon: 'error',
+                        title: 'Revise los datos',
+                        html: mensaje
+                    });
+                }
+            });
+        });
+
+
+        $('#producto_id, #cliente_id, #comprobante_id').selectpicker();
         $('#impuesto').val(impuesto + '%');
         disableButtons();
 
+        // Toggle panel contable
         $('#btn-toggle-tabla').on('click', function() {
             let wrapper = $('#wrapper-tabla-contable');
             if (wrapper.hasClass('d-none')) {
@@ -1736,6 +1859,7 @@
             }
         });
 
+        // Actualizar arreglo monto[] cuando se edita manualmente en modo M o F
         $(document).on('input', '.input-monto-cc', function() {
             let idx = $(this).data('index');
             if (idx !== undefined) {
@@ -1744,6 +1868,26 @@
             }
         });
 
+        // Impuesto manual en modo F (nunca mayor al total)
+        $('#impuesto').on('input change keyup', function() {
+            let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
+            if (radioActivo && radioActivo.value === 'F') {
+                let val = parseFloat($(this).val());
+                if (isNaN(val) || val < 0) {
+                    IVA = 0;
+                    if ($(this).val() !== '' && val < 0) $(this).val(0);
+                } else if (val > total) {
+                    IVA = total;
+                    $(this).val(total.toFixed(2));
+                    showModal('El impuesto no puede ser mayor al total (Q. ' + total.toFixed(2) + ')', 'warning');
+                } else {
+                    IVA = val;
+                }
+                validarCuadreContable();
+            }
+        });
+
+        // Cambio en TipoFolio (A, M, F)
         $('input[name="TipoFolio"]').on('change', function() {
             let tipoFolioSeleccionado = $(this).val();
             $('#detalle_tbody').empty();
@@ -1752,37 +1896,75 @@
 
             let comprobanteId = $('#comprobante_id').val();
 
-            if (tipoFolioSeleccionado === "M" || tipoFolioSeleccionado === "A") {
+            if (tipoFolioSeleccionado === "A") {
+                $('#impuesto, #MontoFolio, #numero_factura').prop('readonly', true);
+                $('#impuesto').attr('type', 'text');
                 if (!comprobanteId) return;
                 $.ajax({
                     url: '/compras/detalles/' + comprobanteId,
                     type: 'GET',
                     success: function(response) {
                         var detalles = response.detalles;
-                        formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; formula = '';
+                        formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; tipoArqueoArr = []; formula = '';
                         $.each(detalles, function(index, detalle) {
-                            formulas[index] = detalle.formula;
-                            monto[index] = detalle.valorminimo;
-                            cuenta[index] = detalle.cuenta_contable_nombre;
-                            idcuenta[index] = detalle.id;
-                            tipo[index] = detalle.Naturaleza;
-                            formula = detalle.formuladoc;
+                            formulas[index]      = detalle.formula;
+                            monto[index]         = detalle.valorminimo;
+                            cuenta[index]        = detalle.cuenta_contable_nombre;
+                            idcuenta[index]      = detalle.id;
+                            tipo[index]          = detalle.Naturaleza;
+                            tipoArqueoArr[index] = detalle.tipo_arqueo || 'NO_APLICA';
+                            formula              = detalle.formuladoc;
+                        });
+                        recalcularYRedibujarVenta();
+                    }
+                });
+            } else if (tipoFolioSeleccionado === "M") {
+                $('#impuesto').prop('readonly', true).attr('type', 'text');
+                $('#MontoFolio, #numero_factura').prop('readonly', false);
+                $('#wrapper-tabla-contable').removeClass('d-none');
+                $('#btn-toggle-tabla').text('−');
+
+                if (!comprobanteId) return;
+                $.ajax({
+                    url: '/compras/detalles/' + comprobanteId,
+                    type: 'GET',
+                    success: function(response) {
+                        var detalles = response.detalles;
+                        formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; tipoArqueoArr = []; formula = '';
+                        $.each(detalles, function(index, detalle) {
+                            formulas[index]      = detalle.formula;
+                            monto[index]         = detalle.valorminimo;
+                            cuenta[index]        = detalle.cuenta_contable_nombre;
+                            idcuenta[index]      = detalle.id;
+                            tipo[index]          = detalle.Naturaleza;
+                            tipoArqueoArr[index] = detalle.tipo_arqueo || 'NO_APLICA';
+                            formula              = detalle.formuladoc;
                         });
                         recalcularYRedibujarVenta();
                     }
                 });
             } else if (tipoFolioSeleccionado === "F") {
-                formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; contcc = 0;
+                $('#MontoFolio, #numero_factura').prop('readonly', false);
+                $('#impuesto').prop('readonly', false).attr('type', 'number').attr('step', '0.01').val('0');
+                $('#wrapper-tabla-contable').removeClass('d-none');
+                $('#btn-toggle-tabla').text('−');
+
+                IVA = 0;
+                formula = '';
+                $('#MontoFolio').val(total.toFixed(2));
+
+                formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; tipoArqueoArr = []; contcc = 0;
                 const nuevoDiv = crearNuevoDiv();
                 contenedor.appendChild(nuevoDiv);
                 $(nuevoDiv).find('.selectpicker').selectpicker('refresh');
             }
         });
 
+        // Cambio en Comprobante
         $('#comprobante_id').on('change', function() {
             let radioActivo = document.querySelector('input[name="TipoFolio"]:checked');
             let tipoFolioSeleccionado = radioActivo ? radioActivo.value : 'A';
-            if (tipoFolioSeleccionado === "M" || tipoFolioSeleccionado === "F") return;
+            if (tipoFolioSeleccionado === "F") return;
 
             var comprobanteId = $(this).val();
             if (comprobanteId) {
@@ -1791,56 +1973,28 @@
                     type: 'GET',
                     success: function(response) {
                         var detalles = response.detalles;
-                        formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; formula = '';
+                        formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; tipoArqueoArr = []; formula = '';
                         $.each(detalles, function(index, detalle) {
-                            formulas[index] = detalle.formula;
-                            monto[index] = detalle.valorminimo;
-                            cuenta[index] = detalle.cuenta_contable_nombre;
-                            idcuenta[index] = detalle.id;
-                            tipo[index] = detalle.Naturaleza;
-                            formula = detalle.formuladoc;
+                            formulas[index]      = detalle.formula;
+                            monto[index]         = detalle.valorminimo;
+                            cuenta[index]        = detalle.cuenta_contable_nombre;
+                            idcuenta[index]      = detalle.id;
+                            tipo[index]          = detalle.Naturaleza;
+                            tipoArqueoArr[index] = detalle.tipo_arqueo || 'NO_APLICA';
+                            formula              = detalle.formuladoc;
                         });
                         recalcularYRedibujarVenta();
                     }
                 });
             }
         });
-        $(document).on('keydown', '.bs-searchbox input', function(event) {
-            if (event.keyCode === 13) {
-                event.preventDefault();
-                var searchTerm = $(this).val().trim();
-                if (searchTerm.length > 0) {
-                    var $select = $('#cliente_id');
-                    $.ajax({
-                        url: "{{ route('client.obtener') }}",
-                        method: 'GET',
-                        data: { search: searchTerm },
-                        success: function(response) {
-                            $select.html('').selectpicker('destroy');
-                            if (response.length > 0) {
-                                response.forEach(function(cliente) {
-                                    $select.append('<option value="' + cliente.id + '">' +
-                                        (cliente.persona.numero_documento || '') + ' - ' +
-                                        (cliente.persona.razon_social || 'Sin Razón Social') + '</option>');
-                                });
-                            } else {
-                                $select.append('<option value="">No se encontraron resultados</option>');
-                                actualizarClientes();
-                            }
-                            $select.selectpicker();
-                            setTimeout(() => $('.bs-searchbox input').val(searchTerm).trigger('focus'), 50);
-                        }
-                    });
-                } else {
-                    actualizarClientes();
-                }
-            }
-        });
+
 
         $('#producto_id').on('change', mostrarValores);
         $('#btn_agregar').off('click').on('click', agregarProducto);
         $('#btnCancelarVenta').on('click', cancelarVenta);
 
+        // Modal Ver Producto
         $('#btnVerProducto').on('click', function() {
             let selected = document.getElementById("producto_id").selectedOptions[0];
             if (!selected || !selected.value) {
@@ -1850,11 +2004,12 @@
             let imagen = selected.dataset.img || 'sin-imagen.png';
             document.getElementById("imgProducto").src = "/storage/productos/" + imagen;
             document.getElementById("detalleProducto").textContent = selected.dataset.detalle || '';
-            new bootstrap.Modal(document.getElementById("modalProducto")).show();
+            bootstrap.Modal.getOrCreateInstance(document.getElementById("modalProducto")).show();
         });
 
+        // Modal Buscar Producto
         $('#btnBuscarProducto').on('click', function() {
-            new bootstrap.Modal(document.getElementById("modalBuscarProducto")).show();
+            bootstrap.Modal.getOrCreateInstance(document.getElementById("modalBuscarProducto")).show();
         });
 
         $('#searchproducto').on('input', function() {
@@ -1889,6 +2044,7 @@
             if (modal) modal.hide();
         });
 
+        // Escáner físico en campo SKU
         document.getElementById("SKU").addEventListener("keydown", function(e) {
             const now = Date.now();
             const delta = now - lastInputTime;
@@ -1899,7 +2055,7 @@
                 let sku = this.value.trim();
                 if (sku === "") { this.focus(); return; }
 
-                if (delta < 80) {
+                if (delta < 80 || sku.length > 3 || isNaN(sku)) {
                     let cantProcesar = cantidadManualTemporal > 0 ? cantidadManualTemporal : 1;
                     agregarProductoScanner(sku, cantProcesar);
                     cantidadManualTemporal = 0;
@@ -1919,6 +2075,7 @@
             }
         });
 
+        // Carga inicial de comprobante y productos si hay pre-venta ($ventacabecera)
         var comprobanteInicial = $('#comprobante_id').val();
         if (comprobanteInicial) {
             $.ajax({
@@ -1926,14 +2083,15 @@
                 type: 'GET',
                 success: function(response) {
                     var detalles = response.detalles;
-                    formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; formula = '';
+                    formulas = []; monto = []; cuenta = []; idcuenta = []; tipo = []; tipoArqueoArr = []; formula = '';
                     $.each(detalles, function(index, detalle) {
-                        formulas[index] = detalle.formula;
-                        monto[index] = detalle.valorminimo;
-                        cuenta[index] = detalle.cuenta_contable_nombre;
-                        idcuenta[index] = detalle.id;
-                        tipo[index] = detalle.Naturaleza;
-                        formula = detalle.formuladoc;
+                        formulas[index]      = detalle.formula;
+                        monto[index]         = detalle.valorminimo;
+                        cuenta[index]        = detalle.cuenta_contable_nombre;
+                        idcuenta[index]      = detalle.id;
+                        tipo[index]          = detalle.Naturaleza;
+                        tipoArqueoArr[index] = detalle.tipo_arqueo || 'NO_APLICA';
+                        formula              = detalle.formuladoc;
                     });
                     agregarProductoAutomatico();
                 }
@@ -1943,170 +2101,158 @@
         }
     });
 
-        let timerBusquedaCliente = null;
-        let peticionClienteActiva = null;
+    // =========================================================================
+    // 6. BÚSQUEDA Y REGISTRO RÁPIDO DE CLIENTES (SIN DUPLICADOS)
+    // =========================================================================
+    let peticionClienteActiva = null;
 
-        function esBuscadorCliente(inputEl) {
-            if (!inputEl || !inputEl.closest('.bs-searchbox')) return false;
-            let wrapper = inputEl.closest('.bootstrap-select');
-            if (wrapper && wrapper.querySelector('select#cliente_id')) return true;
+    function esBuscadorCliente(inputEl) {
+        if (!inputEl || !inputEl.closest('.bs-searchbox')) return false;
+        let wrapper = inputEl.closest('.bootstrap-select');
+        if (wrapper && wrapper.querySelector('select#cliente_id')) return true;
 
-            let ariaControls = inputEl.getAttribute('aria-controls');
-            if (ariaControls) {
-                let btnCliente = document.querySelector('button[data-id="cliente_id"]');
-                if (btnCliente && btnCliente.getAttribute('aria-owns') === ariaControls) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-       // Reconstruye el selectpicker de forma limpia (sin clonar <li>)
-        function reconstruirComboCliente(listaClientes, valorSeleccionado = null) {
-            let $select = $('#cliente_id');
-            let mapaClientes = new Map();
-
-            $select.find('option').each(function() {
-                let v = $(this).val();
-                if (v && v !== '') {
-                    mapaClientes.set(String(v), $(this).text().trim());
-                }
-            });
-
-            if (listaClientes && listaClientes.length > 0) {
-                listaClientes.forEach(function(cliente) {
-                    let idStr = String(cliente.id);
-                    let doc = (cliente.persona && cliente.persona.numero_documento) ? cliente.persona.numero_documento : '';
-                    let nombre = (cliente.persona && cliente.persona.razon_social) ? cliente.persona.razon_social : 'Sin Razón Social';
-                    mapaClientes.set(idStr, doc + ' - ' + nombre);
-                });
-            }
-
-            // Destruir por completo la instancia previa para eliminar cualquier clon del DOM
-            $select.selectpicker('destroy');
-            $select.empty();
-
-            mapaClientes.forEach(function(texto, idStr) {
-                $select.append('<option value="' + idStr + '">' + texto + '</option>');
-            });
-
-            $select.selectpicker();
-
-            if (valorSeleccionado !== null) {
-                $select.selectpicker('val', String(valorSeleccionado));
+        let ariaControls = inputEl.getAttribute('aria-controls');
+        if (ariaControls) {
+            let btnCliente = document.querySelector('button[data-id="cliente_id"]');
+            if (btnCliente && btnCliente.getAttribute('aria-owns') === ariaControls) {
+                return true;
             }
         }
+        return false;
+    }
 
-        // NOTA: Eliminamos el listener 'input' que hacía refresh() tecla por tecla,
-        // porque bootstrap-select ya filtra nativamente por nombre y NIT sin duplicar.
+    function reconstruirComboCliente(listaClientes, valorSeleccionado = null) {
+        let $select = $('#cliente_id');
+        let mapaClientes = new Map();
 
-        // Captura de ENTER: busca en BD si no estaba en la lista; si existe selecciona, si no existe abre modal
-        document.addEventListener('keydown', function(event) {
-            if (event.key !== 'Enter' && event.keyCode !== 13) return;
-            if (!esBuscadorCliente(event.target)) return;
-
-            event.preventDefault();
-            event.stopPropagation();
-            event.stopImmediatePropagation();
-
-            let searchTerm = event.target.value.trim();
-            if (searchTerm === '') return;
-
-            if (peticionClienteActiva) peticionClienteActiva.abort();
-
-            peticionClienteActiva = $.ajax({
-                url: "{{ route('client.obtener') }}",
-                method: 'GET',
-                data: { search: searchTerm },
-                success: function(response) {
-                    if (response && response.length === 1) {
-                        // 1 coincidencia exacta: seleccionar y cerrar lista
-                        let c = response[0];
-                        reconstruirComboCliente([c], c.id);
-                    } else if (response && response.length > 1) {
-                        // Varias coincidencias: actualizar lista limpia y abrir dropdown para elegir
-                        reconstruirComboCliente(response);
-                        $('#cliente_id').selectpicker('toggle');
-                    } else {
-                        // 0 coincidencias: cerrar dropdown y abrir modal de registro rápido
-                        let btnCliente = document.querySelector('button[data-id="cliente_id"]');
-                        if (btnCliente && btnCliente.classList.contains('show')) {
-                            btnCliente.click();
-                        }
-
-                        let pareceNit = /^[0-9kK\-]+$/.test(searchTerm);
-                        $('#nuevo_numero_documento').val(pareceNit ? searchTerm : '');
-                        $('#nuevo_razon_social').val(pareceNit ? '' : searchTerm);
-                        $('#nuevo_direccion').val('Ciudad');
-                        $('#nuevo_telefono').val('');
-
-                        let modalEl = document.getElementById('modalNuevoCliente');
-                        if (modalEl) {
-                            let modalCliente = bootstrap.Modal.getOrCreateInstance(modalEl);
-                            modalCliente.show();
-                            setTimeout(() => {
-                                if (pareceNit) {
-                                    $('#nuevo_razon_social').trigger('focus');
-                                } else {
-                                    $('#nuevo_numero_documento').trigger('focus');
-                                }
-                            }, 350);
-                        }
-                    }
-                }
-            });
-        }, true);
-
-        // Guardar nuevo cliente desde el modal y dejarlo seleccionado
-        $(document).on('click', '#btnGuardarNuevoCliente', function() {
-            let numDoc = $('#nuevo_numero_documento').val().trim();
-            let razonSocial = $('#nuevo_razon_social').val().trim();
-
-            if (!numDoc || !razonSocial) {
-                Swal.fire('Campos requeridos', 'Ingrese el NIT/CUI y el Nombre o Razón Social.', 'warning');
-                return;
+        $select.find('option').each(function() {
+            let v = $(this).val();
+            if (v && v !== '') {
+                mapaClientes.set(String(v), $(this).text().trim());
             }
-
-            let $btn = $(this);
-            $btn.prop('disabled', true).text('Guardando...');
-
-            $.ajax({
-                url: "{{ route('clientes.storeRapido') }}",
-                method: 'POST',
-                data: {
-                    _token: "{{ csrf_token() }}",
-                    documento_id: $('#nuevo_documento_id').val(),
-                    numero_documento: numDoc,
-                    razon_social: razonSocial,
-                    direccion: $('#nuevo_direccion').val().trim() || 'Ciudad',
-                    telefono: $('#nuevo_telefono').val().trim()
-                },
-                success: function(res) {
-                    $btn.prop('disabled', false).text('Guardar y Seleccionar');
-
-                    if (res.success && res.cliente) {
-                        reconstruirComboCliente([{
-                            id: res.cliente.id,
-                            persona: {
-                                numero_documento: res.cliente.numero_documento,
-                                razon_social: res.cliente.razon_social
-                            }
-                        }], res.cliente.id);
-
-                        let modalEl = document.getElementById('modalNuevoCliente');
-                        let modalInst = bootstrap.Modal.getInstance(modalEl);
-                        if (modalInst) modalInst.hide();
-
-                        showModal('Cliente registrado y seleccionado', 'success');
-                    }
-                },
-                error: function(xhr) {
-                    $btn.prop('disabled', false).text('Guardar y Seleccionar');
-                    let msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Error al registrar cliente.';
-                    Swal.fire('Error', msg, 'error');
-                }
-            });
         });
 
+        if (listaClientes && listaClientes.length > 0) {
+            listaClientes.forEach(function(cliente) {
+                let idStr = String(cliente.id);
+                let doc = (cliente.persona && cliente.persona.numero_documento) ? cliente.persona.numero_documento : '';
+                let nombre = (cliente.persona && cliente.persona.razon_social) ? cliente.persona.razon_social : 'Sin Razón Social';
+                mapaClientes.set(idStr, doc + ' - ' + nombre);
+            });
+        }
+
+        $select.selectpicker('destroy');
+        $select.empty();
+
+        mapaClientes.forEach(function(texto, idStr) {
+            $select.append('<option value="' + idStr + '">' + texto + '</option>');
+        });
+
+        $select.selectpicker();
+
+        if (valorSeleccionado !== null) {
+            $select.selectpicker('val', String(valorSeleccionado));
+        }
+    }
+
+    document.addEventListener('keydown', function(event) {
+        if (event.key !== 'Enter' && event.keyCode !== 13) return;
+        if (!esBuscadorCliente(event.target)) return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+
+        let searchTerm = event.target.value.trim();
+        if (searchTerm === '') return;
+
+        if (peticionClienteActiva) peticionClienteActiva.abort();
+
+        peticionClienteActiva = $.ajax({
+            url: "{{ route('client.obtener') }}",
+            method: 'GET',
+            data: { search: searchTerm },
+            success: function(response) {
+                if (response && response.length === 1) {
+                    let c = response[0];
+                    reconstruirComboCliente([c], c.id);
+                } else if (response && response.length > 1) {
+                    reconstruirComboCliente(response);
+                    $('#cliente_id').selectpicker('toggle');
+                } else {
+                    let btnCliente = document.querySelector('button[data-id="cliente_id"]');
+                    if (btnCliente && btnCliente.classList.contains('show')) {
+                        btnCliente.click();
+                    }
+
+                    let pareceNit = /^[0-9kK\-]+$/.test(searchTerm);
+                    $('#nuevo_numero_documento').val(pareceNit ? searchTerm : '');
+                    $('#nuevo_razon_social').val(pareceNit ? '' : searchTerm);
+                    $('#nuevo_direccion').val('Ciudad');
+                    $('#nuevo_telefono').val('');
+
+                    let modalEl = document.getElementById('modalNuevoCliente');
+                    if (modalEl) {
+                        let modalCliente = bootstrap.Modal.getOrCreateInstance(modalEl);
+                        modalCliente.show();
+                        setTimeout(() => {
+                            if (pareceNit) $('#nuevo_razon_social').trigger('focus');
+                            else $('#nuevo_numero_documento').trigger('focus');
+                        }, 350);
+                    }
+                }
+            }
+        });
+    }, true);
+
+    $(document).on('click', '#btnGuardarNuevoCliente', function() {
+        let numDoc = $('#nuevo_numero_documento').val().trim();
+        let razonSocial = $('#nuevo_razon_social').val().trim();
+
+        if (!numDoc || !razonSocial) {
+            Swal.fire('Campos requeridos', 'Ingrese el NIT/CUI y el Nombre o Razón Social.', 'warning');
+            return;
+        }
+
+        let $btn = $(this);
+        $btn.prop('disabled', true).text('Guardando...');
+
+        $.ajax({
+            url: "{{ route('clientes.storeRapido') }}",
+            method: 'POST',
+            data: {
+                _token: "{{ csrf_token() }}",
+                documento_id: $('#nuevo_documento_id').val(),
+                numero_documento: numDoc,
+                razon_social: razonSocial,
+                direccion: $('#nuevo_direccion').val().trim() || 'Ciudad',
+                telefono: $('#nuevo_telefono').val().trim()
+            },
+            success: function(res) {
+                $btn.prop('disabled', false).text('Guardar y Seleccionar');
+
+                if (res.success && res.cliente) {
+                    reconstruirComboCliente([{
+                        id: res.cliente.id,
+                        persona: {
+                            numero_documento: res.cliente.numero_documento,
+                            razon_social: res.cliente.razon_social
+                        }
+                    }], res.cliente.id);
+
+                    let modalEl = document.getElementById('modalNuevoCliente');
+                    let modalInst = bootstrap.Modal.getInstance(modalEl);
+                    if (modalInst) modalInst.hide();
+
+                    showModal('Cliente registrado y seleccionado', 'success');
+                }
+            },
+            error: function(xhr) {
+                $btn.prop('disabled', false).text('Guardar y Seleccionar');
+                let msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Error al registrar cliente.';
+                Swal.fire('Error', msg, 'error');
+            }
+        });
+    });
 </script>
 @endpush

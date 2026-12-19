@@ -111,56 +111,57 @@ public function updateNaturaleza(Request $request)
 }
 
 
-        public function obtenerdetalles(Request $request)
-    {
-        try{
-                            if(!Auth::check()){
-            return redirect()->route('login');
+public function obtenerdetalles(Request $request)
+{
+    try {
+        if (!Auth::check()) {
+            return response()->json(['error' => 'No autenticado'], 401);
         }
 
-        $comprobanteId=$request->idcomprobante;
+        $comprobanteId = $request->idcomprobante;
+        $fkTienda      = session('user_fkTienda');
 
-                $pdo = DB::getPdo();
-        $stmt = $pdo->prepare("
-            SELECT
-                dc.id as id_detalle,
-                cc.id as idcuentacontable,
-                dc.formula,
-                cc.nombre,
-                dc.Naturaleza,
-                dc.valorminimo as resultado,
-                dc.tipo_arqueo
-            FROM
-                detalle_comprobantes as dc
-            INNER JOIN
-                cuentas_contables as cc
-            ON
-                cc.id = dc.fkCuentaContable
-            WHERE
-                dc.fkComprobante = :id
-        ");
+        $detallecomprobante = DB::table('detalle_comprobantes as dc')
+            ->join('cuentas_contables as cc', 'cc.id', '=', 'dc.fkCuentaContable')
+            ->leftJoin('detallefolio as df', 'df.fkCuenetaContable', '=', 'cc.id')
+            ->leftJoin('folio as f', function ($join) use ($fkTienda) {
+                $join->on('f.idFolio', '=', 'df.fkFolio')
+                     ->where('f.fkTienda', '=', $fkTienda);
+            })
+            ->where('dc.fkComprobante', $comprobanteId)
+            ->groupBy(
+                'dc.id',
+                'cc.id',
+                'cc.formula',
+                'cc.nombre',
+                'dc.formula',
+                'dc.Naturaleza',
+                'dc.valorminimo',
+                'dc.tipo_arqueo'
+            )
+            ->select(
+                'dc.id as id_detalle',
+                'cc.id as idcuentacontable',
+                'cc.formula as codigo_cuenta',
+                'dc.formula',
+                'cc.nombre',
+                'dc.Naturaleza',
+                'dc.valorminimo as resultado',
+                'dc.tipo_arqueo',
+                DB::raw("COALESCE(SUM(CASE WHEN f.idFolio IS NOT NULL AND df.Naturaleza = 'D' THEN df.Monto ELSE 0 END), 0) - 
+                         COALESCE(SUM(CASE WHEN f.idFolio IS NOT NULL AND df.Naturaleza = 'H' THEN df.Monto ELSE 0 END), 0) as saldo_disponible")
+            )
+            ->get();
 
-
-
-$stmt->execute(['id' => $comprobanteId]);
-
-
-        $detallecomprobante = $stmt->fetchAll(\PDO::FETCH_ASSOC);
-
-
-return response()->json($detallecomprobante);
-
-        // Consultar los detalles del comprobante
-
-}catch(Exception $e){
-
-            return response()->json([
-            'error' => 'Error al ejecutar la consulta',
+        return response()->json($detallecomprobante);
+    } catch (\Exception $e) {
+        return response()->json([
+            'error'   => 'Error al ejecutar la consulta',
             'detalle' => $e->getMessage()
         ], 500);
+    }
 }
 
-    }
 
     public function create2()
     {

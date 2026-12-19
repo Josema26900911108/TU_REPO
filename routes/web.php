@@ -21,6 +21,7 @@ use App\Http\Controllers\profileController;
 use App\Http\Controllers\proveedorController;
 use App\Http\Controllers\roleController;
 use App\Http\Controllers\userController;
+use App\Http\Controllers\BancoController;
 use App\Http\Controllers\ventaController;
 use App\Http\Controllers\RutaCicloController;
 use App\Jobs\GenerarDespachoCiclicoDiario;
@@ -41,6 +42,8 @@ use App\Http\Controllers\comprobantesController;
 use App\Http\Controllers\CuentaContableController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\detallecomprobanteController;
+use App\Http\Controllers\FolioContableController;
+use App\Http\Controllers\EstadosFinancierosController;
 use App\Http\Controllers\documentosapController;
 use App\Http\Controllers\etadirectController;
 use App\Http\Controllers\generarPDF;
@@ -74,7 +77,7 @@ use Barryvdh\DomPDF\Facade as PDF;
 use App\Models\ReglaPrecio;
 use App\Http\Controllers\LegalController;
 use App\Http\Controllers\ConciliacionController;
-
+use App\Models\Banco;
 /*
 |--------------------------------------------------------------------------
 | Web Routes
@@ -105,7 +108,7 @@ Route::resources([
     'tienda' => tiendaController::class,
     'userstore' => usuariotiendaController::class,
     'comprobante'=>comprobantesController::class,
-    'cuentas'=>CuentaContableController::class,
+    
     'detallecomprobante'=>detallecomprobanteController::class,
     'arqueocaja'=>ArqueoCajaController::class,
     'movimientos'=>MovimientoMaterial::class,
@@ -124,6 +127,7 @@ Route::resources([
     'piloto'=>PilotoDespachoController::class,
     'legal'=>LegalController::class,
     'conciliacion'=>ConciliacionController::class,
+    'bancos'=>BancoController::class,
 ]);
 // ============================================================================
 // concileacion: modulo para validar que todas las manos de obras sean pagadas de forma correcta validando lo interno y lo externo a pagarse finalmente
@@ -277,6 +281,14 @@ Route::post('/cash/abrir-turno', [CashRegisterController::class, 'abrirTurno'])-
 Route::post('/cash/cerrar-turno/{id}', [CashRegisterController::class, 'cerrarTurno'])->name('cash.cerrar');
 Route::post('/cash/trasladar', [CashRegisterController::class, 'trasladarCaja'])->name('cash.trasladar');
 Route::post('/cash/depositar-banco', [CashRegisterController::class, 'depositarBanco'])->name('cash.banco');
+Route::post('/cash/gasto-menor', [CashRegisterController::class, 'registrarGastoMenor'])->name('cash.gasto');
+Route::post('/cash/dotar-efectivo', [CashRegisterController::class, 'dotarEfectivo'])->name('cash.dotar');
+Route::post('/cash/trasladar', [CashRegisterController::class, 'trasladarEfectivo'])->name('cash.trasladar');
+
+Route::resource('bancos', BancoController::class)->except(['create', 'show', 'edit']);
+Route::get('/bancos/reportes', [BancoController::class, 'reportes'])->name('bancos.reportes');
+Route::resource('bancos', BancoController::class)->except(['show', 'edit']);
+
 
 
 Route::post('/venta/storeCC', [ventaController::class, 'storeCC'])->name('ventas.storeCC');
@@ -462,31 +474,57 @@ Route::get('/metodopago/detalle/{id}', [MetodoPagoController::class, 'detalle'])
 Route::post('/metodopago/detalle/{id}', [MetodoPagoController::class, 'detalle']);
 
 Route::get('/comprobantes/{id}/detalles', [ComprobantesController::class, 'getDetalles']);
-
 Route::delete('destroy/{comprobante}', [comprobantesController::class, 'destroy'])->name('comprobante.destroy');
+Route::get('/comprobante/descargar-formato', [comprobantesController::class, 'descargarFormatoComprobantes'])->name('comprobante.formato');
+Route::post('/comprobante/importar-masivo', [comprobantesController::class, 'importarMasivoComprobantes'])->name('comprobante.importar');
+// Ponlas ANTES de Route::resources([...]) o usa el prefijo /comprobantes-masivo/
+Route::get('/comprobantes-masivo/descargar-formato', [comprobantesController::class, 'descargarFormatoComprobantes'])->name('comprobante.formato');
+Route::post('/comprobantes-masivo/importar', [comprobantesController::class, 'importarMasivoComprobantes'])->name('comprobante.importar');
 
 
 Route::get('/create/{comprobante}', [detallecomprobanteController::class, 'create'])->name('detallecomprobante.create');
 Route::get('/edit/{comprobante}', [detallecomprobanteController::class, 'edit'])->name('detallecomprobante.edit');
-Route::post('/detallecomprobante/detalles',[detallecomprobanteController::class,'obtenerdetalles'])->name('detallecomprobante.obtener');
+Route::post('/detallecomprobante/detalles/',[detallecomprobanteController::class,'obtenerdetalles'])->name('detallecomprobante.obtener');
+
+Route::get('/contabilidad/polizas', [FolioContableController::class, 'index'])->name('folios.index');
+Route::post('/contabilidad/polizas/store', [FolioContableController::class, 'store'])->name('folios.store');
+Route::get('/contabilidad/polizas/{idFolio}', [FolioContableController::class, 'show'])->name('folios.show');
+Route::get('/contabilidad/polizas/{idFolio}/imprimir', [FolioContableController::class, 'imprimir'])->name('folios.imprimir');
+Route::post('/contabilidad/polizas/{idFolio}/anular', [FolioContableController::class, 'anular'])->name('folios.anular');
+Route::get('/contabilidad/estados-financieros', [EstadosFinancierosController::class, 'index'])->name('contabilidad.estados');
+
+
 
 Route::post('/cuentas/agregar', [CuentaContableController::class, 'agregar']);
 Route::get('/cuentas/obtener/{id}', [CuentaContableController::class, 'obtener']);
 Route::put('/cuentas/editar/{id}', [CuentaContableController::class, 'editar']);
-//Route::delete('/cuetas/eliminar/{id}', [CuentaContableController::class, 'delete'])->name('cuentas.eliminar');
-Route::post('/cuentas/delete', [CuentaContableController::class, 'delete'])
-    ->name('cuentas.delete');
+    
 Route::post('/cuentas/agregar', [CuentaContableController::class, 'store']);
 Route::get('/cuentas/fetch', [CuentaContableController::class, 'fetch'])->name('cuentas.fetch');
 Route::get('/crear-cuentas-raiz', [CuentaContableController::class, 'createRootCuentasIfNotExist']);
 Route::get('/verificar-raiz-tienda/{tiendaId}', [CuentaContableController::class, 'checkRootForTienda']);
-Route::get('/padres', [CuentaContableController::class, 'fillParentCategory'])->name('padres');
 Route::get('/fetch', [CuentaContableController::class, 'fetch'])->name('fetch');
-Route::get('/fetch2', [CuentaContableController::class, 'fetch2'])->name('fetch2');
+
+// 1. RUTAS FIJAS PRIMERO (si van abajo, Laravel cree que "padres" o "fetch2" es un {id})
+Route::get('/cuentas/fetch2', [CuentaContableController::class, 'fetch2'])->name('fetch2');
+Route::get('/cuentas/padres', [CuentaContableController::class, 'fillParentCategory'])->name('padres');
+Route::get('/cuentas/descargar-formato', [CuentaContableController::class, 'descargarFormatoCuentas'])->name('cuentas.formato');
+Route::get('/cuentas/plantilla-csv', [CuentaContableController::class, 'descargarPlantillaCuentas'])->name('cuentas.plantilla');
+
+Route::post('/cuentas/generar-numero', [CuentaContableController::class, 'generarNumeroCuenta'])->name('cuentas.generarNumeroCuenta');
 Route::post('/cuentas/add', [CuentaContableController::class, 'add'])->name('cuentas.add');
+Route::post('/cuentas/update', [CuentaContableController::class, 'update'])->name('update');
 Route::post('/cuentas/delete', [CuentaContableController::class, 'delete'])->name('cuentas.delete');
-Route::post('/cuentas/generarNumeroCuenta', [CuentaContableController::class, 'generarNumeroCuenta'])->name('cuentas.generarNumeroCuenta');
-Route::post('/update', [CuentaContableController::class, 'update'])->name('update');
+Route::post('/cuentas/move', [CuentaContableController::class, 'moveNode'])->name('cuentas.move');
+Route::post('/cuentas/importar-masivo', [CuentaContableController::class, 'importarMasivoCuentas'])->name('cuentas.importar');
+
+// 2. RUTAS CON PARÁMETROS O RESOURCE AL FINAL
+Route::get('/cuentas', [CuentaContableController::class, 'index'])->name('cuentas.index');
+// Si tenías Route::resource('cuentas', ...) o Route::get('/cuentas/{id}', ...), déjalos aquí al final.
+
+
+
+
 
 Route::get('/etadirect', [etadirectController::class, 'index'])->name('etadirect.index');
 Route::post('/etadirect/reporte-discrepancias', [etadirectController::class, 'reporteDiscrepancias'])->name('etadirect.reporteDiscrepancias');
@@ -972,9 +1010,6 @@ Route::post('/tecnico/sincronizar-cache-pendiente', function (Request $request) 
     })->name('tecnico.obtenerfill');
 
 Route::resource('userstore', usuariotiendaController::class);
-
-use App\Http\Controllers\TuControladorName; // ⚠️ Reemplaza por el nombre real de tu controlador
-
 // Grupo de rutas para la gestión y actualización de firmas locales (Base64)
 Route::prefix('firmas')->name('firmas.')->group(function () {
     

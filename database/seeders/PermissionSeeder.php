@@ -21,12 +21,26 @@ class PermissionSeeder extends Seeder
             'editar-categoria',
             'eliminar-categoria',
 
+            //foliocontable
+            'panel-foliocontable',
+            'ver-foliocontable',
+            'crear-foliocontable',
+            'revertir-foliocontable',
+            'anular-foliocontable',
+
             //Cliente
             'ver-cliente',
             'panel-cliente',
             'crear-cliente',
             'editar-cliente',
             'eliminar-cliente',
+
+            //Bancos
+            'panel-bancos',
+            'ver-bancos',   
+            'crear-bancos',
+            'editar-bancos',
+            'eliminar-bancos',
 
             //rutas_clientes
             'ver-rutacliente',
@@ -109,6 +123,8 @@ class PermissionSeeder extends Seeder
             'crear-comprobante',
             'editar-comprobante',
             'eliminar-comprobante',
+            'descargar-formato-comprobante',
+            'importar-comprobante',
 
             //User
             'panel-user',

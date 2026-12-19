@@ -41,13 +41,65 @@
             <li class="breadcrumb-item active">Comprobantes</li>
         </ol>
 
-        @can('crear-comprobante')
-        <div class="mb-4">
-            <a href="{{ route('comprobante.create') }}">
-                <button type="button" class="btn btn-primary">Añadir nuevo comprobante</button>
+        <div class="mb-4 d-flex flex-wrap gap-2">
+            @can('crear-comprobante')
+            <a href="{{ route('comprobante.create') }}" class="btn btn-primary">
+                <i class="fas fa-plus me-1"></i> Añadir nuevo comprobante
             </a>
+            @endcan
+
+            @can('descargar-formato-comprobante')
+            <a href="{{ route('comprobante.formato') }}" class="btn btn-outline-secondary">
+                <i class="fas fa-download me-1"></i> Descargar Formato CSV
+            </a>
+            @endcan
+
+@can('importar-comprobante')
+    <button type="button" class="btn btn-success" data-bs-toggle="modal" data-bs-target="#modalImportarComprobantes">
+        <i class="fas fa-file-csv me-1"></i> Carga Masiva Comprobantes
+    </button>
+
+    <div class="modal fade" id="modalImportarComprobantes" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header bg-success text-white">
+                    <h5 class="modal-title"><i class="fas fa-file-upload me-2"></i>Carga Masiva de Comprobantes y Asientos</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                </div>
+                <form action="{{ route('comprobante.importar') }}" method="POST" enctype="multipart/form-data">
+                    @csrf
+                    <div class="modal-body">
+                        <div class="alert alert-light border small">
+                            <strong>Reglas del archivo:</strong>
+                            <ul class="mb-0 ps-3">
+                                <li>Agrupa las partidas repitiendo el mismo <code>tipo_comprobante</code>.</li>
+                                <li>Usa los códigos de cuenta exactos de tu árbol (ej. <code>01.01.03</code>).</li>
+                                <li>La suma de <code>valor_minimo</code> en <strong>D</strong> y <strong>H</strong> debe cuadrar por documento.</li>
+                            </ul>
+                        </div>
+                        <div class="mb-3 text-center">
+                            <a href="{{ route('comprobante.formato') }}" class="btn btn-sm btn-outline-primary">
+                                <i class="fas fa-download me-1"></i> Descargar Plantilla con Ejemplos
+                            </a>
+                        </div>
+                        <div class="mb-2">
+                            <label for="archivo_comprobantes" class="form-label fw-bold">Seleccionar archivo CSV</label>
+                            <input type="file" name="archivo_comprobantes" id="archivo_comprobantes" class="form-control" accept=".csv,.txt" required>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancelar</button>
+                        <button type="submit" class="btn btn-success">Importar Estructura</button>
+                    </div>
+                </form>
+            </div>
         </div>
-        @endcan
+    </div>
+@endcan
+
+        </div>
+
+
 
         <div class="card">
             <div class="card-header">

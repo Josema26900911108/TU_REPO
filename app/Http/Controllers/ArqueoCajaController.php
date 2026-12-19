@@ -37,11 +37,13 @@ class ArqueoCajaController extends Controller
                 // Si el estatus es 'ER', cargar todas las compras
                 if ($Estatus == 'ER') {
                     $arqueocaja = ArqueoCaja::where('fkCaja',$id)
+                    ->where('fkTienda',$fkTienda)
                     ->latest()
                     ->get();
 
                     $caja=Cash_registers::latest()
                     ->where('id',$id)
+                    ->where('fkTienda',$fkTienda)
                     ->first()
                     ->get();
 
@@ -49,11 +51,13 @@ class ArqueoCajaController extends Controller
                 } else {
                     $caja=Cash_registers::latest()
                     ->where('id',$id)
+                    ->where('fkTienda',$fkTienda)
                     ->first()
                     ->get();
 
                     $arqueocaja = ArqueoCaja::latest()
                     ->where('fkCaja',$id)
+                    ->where('fkTienda',$fkTienda)
                     ->latest()
                     ->get();
                 }
@@ -84,21 +88,26 @@ class ArqueoCajaController extends Controller
         };
 
         if ($arqueo->Estatus == 'C') {
-            $response = [
-                ['MetodoPago' => 'CEI', 'Monto' => (float)$arqueo->CEI],
-                ['MetodoPago' => 'CEF', 'Monto' => (float)$arqueo->CEF],
-                ['MetodoPago' => 'VD',  'Monto' => (float)$arqueo->VD],
-                ['MetodoPago' => 'VO',  'Monto' => (float)$arqueo->VO],
-                ['MetodoPago' => 'D',   'Monto' => (float)$arqueo->D],
-                ['MetodoPago' => 'CC',  'Monto' => (float)$arqueo->CC],
-                ['MetodoPago' => 'OG',  'Monto' => (float)$arqueo->OG],
-            ];
+$response = [
+    ['MetodoPago' => 'CEI',   'Monto' => (float) ($arqueo->CEI   ?? 0)],
+    ['MetodoPago' => 'CEF',   'Monto' => (float) ($arqueo->CEF   ?? 0)],
+    ['MetodoPago' => 'VD',    'Monto' => (float) ($arqueo->VD    ?? 0)],
+    ['MetodoPago' => 'VO',    'Monto' => (float) ($arqueo->VO    ?? 0)],
+    ['MetodoPago' => 'D',     'Monto' => (float) ($arqueo->D     ?? 0)],
+    ['MetodoPago' => 'CC',    'Monto' => (float) ($arqueo->CC    ?? 0)],
+    ['MetodoPago' => 'OG',    'Monto' => (float) ($arqueo->OG    ?? 0)],
+    ['MetodoPago' => 'ChCo',  'Monto' => (float) ($arqueo->ChCo  ?? 0)], // <--- AGREGAR
+    ['MetodoPago' => 'vales', 'Monto' => (float) ($arqueo->vales ?? 0)], // <--- AGREGAR
+];
+
         } else {
             $vo = $calcularMontoContable('VO', 'D'); 
             $cc = $calcularMontoContable('CC', 'D'); 
             $d  = $calcularMontoContable('D',  'D'); 
             $og = $calcularMontoContable('CE', 'H'); 
             $vd = $calcularMontoContable('CE', 'D'); 
+            $chCo = $calcularMontoContable('CH', 'D'); // Cheques en el Debe
+            $vales = $calcularMontoContable('VA', 'D'); // Vales en el Debe
 
             $response = [
                 ['MetodoPago' => 'CEI', 'Monto' => (float)$arqueo->CEI],
@@ -107,6 +116,8 @@ class ArqueoCajaController extends Controller
                 ['MetodoPago' => 'D',   'Monto' => (float)$d],
                 ['MetodoPago' => 'CC',  'Monto' => (float)$cc],
                 ['MetodoPago' => 'OG',  'Monto' => (float)$og],
+                ['MetodoPago' => 'ChCo','Monto' => (float)$chCo], // <--- AGREGAR
+                ['MetodoPago' => 'vales','Monto' => (float)$vales], // <--- AGREGAR
             ];
         }
 
@@ -120,65 +131,44 @@ class ArqueoCajaController extends Controller
 public function obtenerDetalleArqueoContable(Request $request)
 {
     try {
-        // Capturamos el ID que envía el parámetro del AJAX mediante el request
-        $idCaja = $request->input('id'); 
-        $arqueo = ArqueoCaja::findOrFail($idCaja);
+        $idArqueo = $request->input('id');
+        $arqueo   = ArqueoCaja::findOrFail($idArqueo);
         
-        $fechaInicio = $arqueo->created_at;
-        $fechaFin    = ($arqueo->Estatus == 'C') ? $arqueo->updated_at : now();
-        $fkTienda    = $arqueo->fkTienda;
+        $arqueo = DB::table('arqueocaja')
+            ->where('fkTienda',$fkTienda)
+            ->where('idArqueoCaja', $idArqueo)
+            ->first();
 
-        // Función interna para sumar montos en la tabla contable usando marcas del catálogo
-        $calcularMontoContable = function($identificadorArqueo, $naturaleza) use ($fechaInicio, $fechaFin, $fkTienda) {
-            return DB::table('detalle_folios')
-                ->join('folios', 'detalle_folios.fkFolio', '=', 'folios.idFolio')
-                ->join('detalle_comprobantes', 'detalle_folios.fkCuenetaContable', '=', 'detalle_comprobantes.fkCuentaContable')
-                ->where('detalle_comprobantes.tipoarqueo', $identificadorArqueo)
-                ->where('detalle_folios.Naturaleza', $naturaleza)
-                ->where('detalle_folios.fkTienda', $fkTienda)
-                ->whereBetween('folios.FechaContabilizacion', [$fechaInicio, $fechaFin])
-                ->sum('detalle_folios.Monto') ?? 0;
-        };
-
-        if ($arqueo->Estatus == 'C') {
-            $response = [
-                ['MetodoPago' => 'CEI', 'Monto' => (float)$arqueo->CEI],
-                ['MetodoPago' => 'CEF', 'Monto' => (float)$arqueo->CEF],
-                ['MetodoPago' => 'VD',  'Monto' => (float)$arqueo->VD],
-                ['MetodoPago' => 'VO',  'Monto' => (float)$arqueo->VO],
-                ['MetodoPago' => 'D',   'Monto' => (float)$arqueo->D],
-                ['MetodoPago' => 'CC',  'Monto' => (float)$arqueo->CC],
-                ['MetodoPago' => 'OG',  'Monto' => (float)$arqueo->OG],
-            ];
-        } else {
-            $vo = $calcularMontoContable('VO', 'D'); 
-            $cc = $calcularMontoContable('CC', 'D'); 
-            $d  = $calcularMontoContable('D',  'D'); 
-            $og = $calcularMontoContable('CE', 'H'); 
-            $vd = $calcularMontoContable('CE', 'D'); 
-
-            $response = [
-                ['MetodoPago' => 'CEI', 'Monto' => (float)$arqueo->CEI],
-                ['MetodoPago' => 'VD',  'Monto' => (float)$vd],
-                ['MetodoPago' => 'VO',  'Monto' => (float)$vo],
-                ['MetodoPago' => 'D',   'Monto' => (float)$d],
-                ['MetodoPago' => 'CC',  'Monto' => (float)$cc],
-                ['MetodoPago' => 'OG',  'Monto' => (float)$og],
-            ];
+        if (!$arqueo) {
+            return response()->json(['error' => 'Arqueo de caja no encontrado.'], 404);
         }
+
+        $response = [
+            ['MetodoPago' => 'CEI',   'Monto' => (float) ($arqueo->CEI   ?? 0)],
+            ['MetodoPago' => 'CEF',   'Monto' => (float) ($arqueo->CEF   ?? 0)],
+            ['MetodoPago' => 'VD',    'Monto' => (float) ($arqueo->VD    ?? 0)],
+            ['MetodoPago' => 'VO',    'Monto' => (float) ($arqueo->VO    ?? 0)],
+            ['MetodoPago' => 'D',     'Monto' => (float) ($arqueo->D     ?? 0)],
+            ['MetodoPago' => 'CC',    'Monto' => (float) ($arqueo->CC    ?? 0)],
+            ['MetodoPago' => 'OG',    'Monto' => (float) ($arqueo->OG    ?? 0)],
+            ['MetodoPago' => 'ChCo',  'Monto' => (float) ($arqueo->ChCo  ?? 0)],
+            ['MetodoPago' => 'vales', 'Monto' => (float) ($arqueo->vales ?? 0)],
+        ];
 
         return response()->json($response, 200);
 
     } catch (\Exception $e) {
-        return response()->json(['error' => 'Error en el cálculo contable: ' . $e->getMessage()], 500);
+        return response()->json(['error' => 'Error al obtener detalle de arqueo: ' . $e->getMessage()], 500);
     }
 }
+
 
 public function obtenerDetalleArqueoContableG(Request $request)
 {
     try {
         $idArqueo = $request->input('id');
         $arqueo   = ArqueoCaja::findOrFail($idArqueo);
+
 
         $response = [
             ['MetodoPago' => 'CEI', 'Monto' => (float) ($arqueo->CEI ?? 0)],
@@ -210,7 +200,9 @@ public function updateTipoArqueo(Request $request)
     ]);
 
     try {
-        $detalle = DetalleComprobante::findOrFail($request->id);
+        $fkTienda = session('user_fkTienda');
+        $detalle = DetalleComprobante::where('fkTienda', $fkTienda)
+        ->findOrFail($request->id);
         $detalle->tipo_arqueo = ($request->tipo_arqueo === 'NO_APLICA') ? null : $request->tipo_arqueo;
         $detalle->save();
 
@@ -236,7 +228,8 @@ public function procesarCierreDinamico(Request $request, $idArqueoApertura)
     try {
         DB::beginTransaction();
 
-        $arqueoApertura = ArqueoCaja::findOrFail($idArqueoApertura);
+        $arqueoApertura = ArqueoCaja::where('fkTienda', session('user_fkTienda'))
+            ->findOrFail($idArqueoApertura);
         $fechaInicio = $arqueoApertura->created_at;
         $fechaFin = now();
         $fkTienda = $arqueoApertura->fkTienda;
@@ -329,6 +322,7 @@ public function compras($idCaja)
     $caja = Cash_registers::where('id', $idCaja)->get();
     $arqueocaja = ArqueoCaja::where('fkCaja', $idCaja)
         ->where('Estatus', 'A')
+        ->where('fkTienda',$fkTienda)
         ->latest()
         ->get();
 
@@ -359,6 +353,7 @@ public function compras($idCaja)
             })
             ->whereIn('estado', [1, 2, 3])
             ->whereNotNull('proveedore_id')
+            
             ->latest()
             ->get();
 
