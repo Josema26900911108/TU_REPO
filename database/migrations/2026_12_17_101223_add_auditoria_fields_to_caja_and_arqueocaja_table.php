@@ -14,11 +14,11 @@ return new class extends Migration
             }
         });
 
-        Schema::table('arqueocaja', function (Blueprint $table) {
-            if (!Schema::hasColumn('arqueocaja', 'desglose_denominaciones')) {
+        Schema::table('ArqueoCaja', function (Blueprint $table) {
+            if (!Schema::hasColumn('ArqueoCaja', 'desglose_denominaciones')) {
                 $table->longText('desglose_denominaciones')->nullable()->after('vales');
             }
-            if (!Schema::hasColumn('arqueocaja', 'fkFolioDiferencia')) {
+            if (!Schema::hasColumn('ArqueoCaja', 'fkFolioDiferencia')) {
                 $table->unsignedBigInteger('fkFolioDiferencia')->nullable()->after('desglose_denominaciones');
             }
         });
@@ -32,8 +32,8 @@ return new class extends Migration
             }
         });
 
-        Schema::table('arqueocaja', function (Blueprint $table) {
-            $cols = array_filter(['desglose_denominaciones', 'fkFolioDiferencia'], fn($c) => Schema::hasColumn('arqueocaja', $c));
+        Schema::table('ArqueoCaja', function (Blueprint $table) {
+            $cols = array_filter(['desglose_denominaciones', 'fkFolioDiferencia'], fn($c) => Schema::hasColumn('ArqueoCaja', $c));
             if (!empty($cols)) {
                 $table->dropColumn($cols);
             }

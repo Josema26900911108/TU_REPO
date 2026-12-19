@@ -33,7 +33,7 @@ public static function procesarMovimientoContable(
     ?int $fkFolio = null
 ): void {
     // 1. Verificar si el usuario tiene turno activo ('A') en esta tienda
-    $turnoActivo = DB::table('arqueocaja')
+    $turnoActivo = DB::table('ArqueoCaja')
         ->where('user_id', $userId)
         ->where('fkTienda', $fkTienda)
         ->whereRaw("TRIM(UPPER(Estatus)) = 'A'")
@@ -156,13 +156,13 @@ public static function procesarMovimientoContable(
             continue;
         }
 
-        // 5. Actualizar acumulador en 'arqueocaja'
+        // 5. Actualizar acumulador en 'ArqueoCaja'
         if ($operacion === 'INCREMENT') {
-            DB::table('arqueocaja')
+            DB::table('ArqueoCaja')
                 ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
                 ->increment($columnaArqueo, $monto);
         } elseif ($operacion === 'DECREMENT') {
-            DB::table('arqueocaja')
+            DB::table('ArqueoCaja')
                 ->where('idArqueoCaja', $turnoActivo->idArqueoCaja)
                 ->decrement($columnaArqueo, $monto);
         }
@@ -271,22 +271,22 @@ public static function procesarMovimientoContable(
 
             // Solo descontamos del turno si ese turno aún está abierto ('A')
             if ($columnaReversa) {
-                $turnoAbierto = DB::table('arqueocaja')
+                $turnoAbierto = DB::table('ArqueoCaja')
                     ->where('idArqueoCaja', $mov->idArqueoCaja)
                     ->whereRaw("TRIM(UPPER(Estatus)) = 'A'")
                     ->exists();
 
                 if ($turnoAbierto) {
                     if (in_array($tipoArqueo, ['CE', 'OG'])) {
-                        DB::table('arqueocaja')
+                        DB::table('ArqueoCaja')
                             ->where('idArqueoCaja', $mov->idArqueoCaja)
                             ->decrement($columnaReversa, $montoAbs);
                     } else {
                         // Para VO/CC/D/CH/VA: si había sumado (>0) resta; si había restado (<0) suma
                         if ($montoReal >= 0) {
-                            DB::table('arqueocaja')->where('idArqueoCaja', $mov->idArqueoCaja)->decrement($columnaReversa, $montoAbs);
+                            DB::table('ArqueoCaja')->where('idArqueoCaja', $mov->idArqueoCaja)->decrement($columnaReversa, $montoAbs);
                         } else {
-                            DB::table('arqueocaja')->where('idArqueoCaja', $mov->idArqueoCaja)->increment($columnaReversa, $montoAbs);
+                            DB::table('ArqueoCaja')->where('idArqueoCaja', $mov->idArqueoCaja)->increment($columnaReversa, $montoAbs);
                         }
                     }
                 }

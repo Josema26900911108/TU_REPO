@@ -49,7 +49,7 @@ public function index()
     // Sincronizar remanente de cada caja desde el último turno cerrado si closing_amount está en 0
 // Sincronizar remanente real de cada caja desde el último turno cerrado (CEF - monto_enviado)
 foreach ($cajas as $caja) {
-    $ultimoTurno = DB::table('arqueocaja')
+    $ultimoTurno = DB::table('ArqueoCaja')
         ->where('fkCaja', $caja->id)
         ->where('fkTienda', $caja->fkTienda)
         ->whereRaw("TRIM(UPPER(Estatus)) = 'C'")
@@ -67,9 +67,9 @@ foreach ($cajas as $caja) {
 }
 
     // 2. Historial de Arqueos (Turnos) con verificación dinámica de columnas
-    $tieneColumnaValores = Schema::hasColumn('arqueocaja', 'fkPersonaValores');
+    $tieneColumnaValores = Schema::hasColumn('ArqueoCaja', 'fkPersonaValores');
 
-    $arqueosQuery = DB::table('arqueocaja as a')
+    $arqueosQuery = DB::table('ArqueoCaja as a')
         ->leftJoin('cash_registers as cr', 'a.fkCaja', '=', 'cr.id')
         ->leftJoin('tienda as t', 'a.fkTienda', '=', 't.idTienda')
         ->leftJoin('users as u', 'a.user_id', '=', 'u.id');
@@ -193,7 +193,7 @@ return view('cash_register.index', compact(
 
 
     /**
-     * 1. APERTURA DE TURNO (Enlaza a cash_registers, arqueocaja, caja y Folio)
+     * 1. APERTURA DE TURNO (Enlaza a cash_registers, ArqueoCaja, caja y Folio)
      */
      public function abrirTurno(Request $request)
     {
@@ -208,17 +208,17 @@ return view('cash_register.index', compact(
             $userId = Auth::id();
 
             // Validaciones de usuario y caja ocupada
-            if (DB::table('arqueocaja')->where('user_id', $userId)->whereRaw("TRIM(UPPER(Estatus)) = 'A'")->exists()) {
+            if (DB::table('ArqueoCaja')->where('user_id', $userId)->whereRaw("TRIM(UPPER(Estatus)) = 'A'")->exists()) {
                 DB::rollBack();
                 return response()->json(['error' => 'Ya tienes un turno abierto en otra caja.'], 422);
             }
-            if (DB::table('arqueocaja')->where('fkCaja', $caja->id)->whereRaw("TRIM(UPPER(Estatus)) = 'A'")->exists()) {
+            if (DB::table('ArqueoCaja')->where('fkCaja', $caja->id)->whereRaw("TRIM(UPPER(Estatus)) = 'A'")->exists()) {
                 DB::rollBack();
                 return response()->json(['error' => "La caja '{$caja->Nombre}' ya tiene un turno abierto."], 422);
             }
 
             // 1. Buscar el último turno cerrado de esta misma caja física en la tienda
-            $ultimoTurnoCerrado = DB::table('arqueocaja')
+            $ultimoTurnoCerrado = DB::table('ArqueoCaja')
                 ->where('fkCaja', $caja->id)
                 ->where('fkTienda', $caja->fkTienda)
                 ->whereRaw("TRIM(UPPER(Estatus)) = 'C'")
@@ -235,8 +235,8 @@ return view('cash_register.index', compact(
                 $saldoContableActual = max(0, round(floatval($caja->closing_amount ?? 0), 2));
             }
 
-            // A) Crear turno en arqueocaja heredando el saldo remanente real
-            $idArqueo = DB::table('arqueocaja')->insertGetId([
+            // A) Crear turno en ArqueoCaja heredando el saldo remanente real
+            $idArqueo = DB::table('ArqueoCaja')->insertGetId([
                 'CEI'        => $saldoContableActual,
                 'CEF'        => 0,
                 'VD'         => 0,
@@ -319,7 +319,7 @@ public function cerrarTurno(Request $request, $id)
         $idArqueo = (int) $id;
 
         // 1. Bloquear registro para evitar doble cierre concurrente
-        $arqueo = DB::table('arqueocaja')
+        $arqueo = DB::table('ArqueoCaja')
             ->where('idArqueoCaja', $idArqueo)
             ->lockForUpdate()
             ->first();
@@ -579,7 +579,7 @@ public function cerrarTurno(Request $request, $id)
             'updated_at'              => now(),
         ];
 
-        DB::table('arqueocaja')
+        DB::table('ArqueoCaja')
             ->where('idArqueoCaja', $idArqueo)
             ->update($datosUpdate);
 
@@ -663,7 +663,7 @@ public function cerrarTurno(Request $request, $id)
     public function depositarBanco(Request $request)
     {
         $request->validate([
-            'idArqueoCaja'  => 'required|exists:arqueocaja,idArqueoCaja',
+            'idArqueoCaja'  => 'required|exists:ArqueoCaja,idArqueoCaja',
             'fkBanco'       => 'required|integer',
             'numero_boleta' => 'required|string',
             'monto'         => 'required|numeric|min:0.01',
@@ -673,7 +673,7 @@ public function cerrarTurno(Request $request, $id)
         try {
             DB::beginTransaction();
 
-            $arqueo = DB::table('arqueocaja')->where('idArqueoCaja', $request->idArqueoCaja)->first();
+            $arqueo = DB::table('ArqueoCaja')->where('idArqueoCaja', $request->idArqueoCaja)->first();
             $monto  = floatval($request->monto);
 
             // Registrar salida de caja hacia banco en tabla 'caja' usando 'fkBanco'
@@ -692,7 +692,7 @@ public function cerrarTurno(Request $request, $id)
             ]);
 
             // Marcar el arqueo como 'D' (Depositado en Banco)
-            DB::table('arqueocaja')->where('idArqueoCaja', $arqueo->idArqueoCaja)->update([
+            DB::table('ArqueoCaja')->where('idArqueoCaja', $arqueo->idArqueoCaja)->update([
                 'Estatus'    => 'D',
                 'updated_at' => now()
             ]);
@@ -726,7 +726,7 @@ public function cerrarTurno(Request $request, $id)
     public function trasladarCaja(Request $request)
     {
         $request->validate([
-            'idArqueoOrigen' => 'required|exists:arqueocaja,idArqueoCaja',
+            'idArqueoOrigen' => 'required|exists:ArqueoCaja,idArqueoCaja',
             'fkCajaDestino' => 'required|exists:cash_registers,id',
             'monto' => 'required|numeric|min:0.01',
             'comprobante_id' => 'required|exists:comprobantes,id',
@@ -736,7 +736,7 @@ public function cerrarTurno(Request $request, $id)
         try {
             DB::beginTransaction();
 
-            $arqueoOrigen = DB::table('arqueocaja')->where('idArqueoCaja', $request->idArqueoOrigen)->first();
+            $arqueoOrigen = DB::table('ArqueoCaja')->where('idArqueoCaja', $request->idArqueoOrigen)->first();
             $cajaDestino = Cash_registers::findOrFail($request->fkCajaDestino);
             $monto = floatval($request->monto);
 
@@ -771,7 +771,7 @@ public function cerrarTurno(Request $request, $id)
 
             // Sumar a Otros Gastos/Salidas (OG) del arqueo origen si aún está abierto
             if ($arqueoOrigen->Estatus === 'A') {
-                DB::table('arqueocaja')->where('idArqueoCaja', $arqueoOrigen->idArqueoCaja)
+                DB::table('ArqueoCaja')->where('idArqueoCaja', $arqueoOrigen->idArqueoCaja)
                     ->increment('OG', $monto);
             }
 
@@ -924,7 +924,7 @@ public function cerrarTurno(Request $request, $id)
         $request->merge(['idArqueoCaja' => $idArqueo]);
 
         $request->validate([
-            'idArqueoCaja'        => 'required|integer|exists:arqueocaja,idArqueoCaja',
+            'idArqueoCaja'        => 'required|integer|exists:ArqueoCaja,idArqueoCaja',
             'monto'               => 'required|numeric|min:0.01',
             'observacion'         => 'nullable|string|max:255',
             'TipoFolio'           => 'required|string|in:A,M,F',
@@ -938,7 +938,7 @@ public function cerrarTurno(Request $request, $id)
         DB::beginTransaction();
         try {
             $fkTienda = session('user_fkTienda');
-            $arqueo = DB::table('arqueocaja')
+            $arqueo = DB::table('ArqueoCaja')
                 ->where('idArqueoCaja', $idArqueo)
                 ->lockForUpdate()
                 ->first();
@@ -984,7 +984,7 @@ public function cerrarTurno(Request $request, $id)
     public function trasladarEfectivo(Request $request)
     {
         $request->validate([
-            'idArqueoOrigen'        => 'required|integer|exists:arqueocaja,idArqueoCaja',
+            'idArqueoOrigen'        => 'required|integer|exists:ArqueoCaja,idArqueoCaja',
             'fkCajaDestino'         => 'nullable|integer',
             'monto'                 => 'required|numeric|min:0.01',
             'observacion'           => 'nullable|string|max:255',
@@ -999,7 +999,7 @@ public function cerrarTurno(Request $request, $id)
         DB::beginTransaction();
         try {
             $fkTienda = session('user_fkTienda');
-            $arqueo = DB::table('arqueocaja')
+            $arqueo = DB::table('ArqueoCaja')
                 ->where('idArqueoCaja', $request->idArqueoOrigen)
                 ->lockForUpdate()
                 ->first();
@@ -1043,7 +1043,7 @@ public function cerrarTurno(Request $request, $id)
     public function registrarGastoMenor(Request $request)
     {
         $request->validate([
-            'idArqueo'              => 'required|integer|exists:arqueocaja,idArqueoCaja',
+            'idArqueo'              => 'required|integer|exists:ArqueoCaja,idArqueoCaja',
             'monto'                 => 'required|numeric|min:0.01',
             'observacion'           => 'nullable|string|max:255',
             'TipoFolio'             => 'required|string|in:A,M,F',
@@ -1057,7 +1057,7 @@ public function cerrarTurno(Request $request, $id)
         DB::beginTransaction();
         try {
             $fkTienda = session('user_fkTienda');
-            $arqueo = DB::table('arqueocaja')
+            $arqueo = DB::table('ArqueoCaja')
                 ->where('idArqueoCaja', $request->idArqueo)
                 ->lockForUpdate()
                 ->first();

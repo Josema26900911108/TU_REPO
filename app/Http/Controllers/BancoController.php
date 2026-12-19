@@ -63,7 +63,7 @@ class BancoController extends Controller
         $fkTienda = session('user_fkTienda');
 
         // Movimientos bancarios provenientes de cierres de caja y depósitos
-        $movimientos = DB::table('arqueocaja as a')
+        $movimientos = DB::table('ArqueoCaja as a')
             ->join('bancos as b', 'a.fkBanco', '=', 'b.id')
             ->leftJoin('users as u', 'a.user_id', '=', 'u.id')
             ->leftJoin('cash_registers as cr', 'a.fkCaja', '=', 'cr.id')

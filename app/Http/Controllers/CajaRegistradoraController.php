@@ -127,7 +127,7 @@ public function arqueoCaja()
     public function depositarBanco(Request $request)
     {
         $request->validate([
-            'idArqueoCaja'   => 'required|exists:arqueocaja,idArqueoCaja',
+            'idArqueoCaja'   => 'required|exists:ArqueoCaja,idArqueoCaja',
             'fkBanco'        => 'required|integer', // ID de la cuenta contable bancaria
             'numero_boleta'  => 'required|string',
             'monto'          => 'required|numeric|min:0.01',
@@ -137,7 +137,7 @@ public function arqueoCaja()
         try {
             DB::beginTransaction();
 
-            $arqueo = DB::table('arqueocaja')->where('idArqueoCaja', $request->idArqueoCaja)->first();
+            $arqueo = DB::table('ArqueoCaja')->where('idArqueoCaja', $request->idArqueoCaja)->first();
             $monto = floatval($request->monto);
 
             // Registrar salida de caja hacia cuenta bancaria contable en tabla 'caja'
@@ -160,7 +160,7 @@ public function arqueoCaja()
             ]);
 
             // Marcar el arqueo como 'D' (Depositado en Banco)
-            DB::table('arqueocaja')->where('idArqueoCaja', $arqueo->idArqueoCaja)->update([
+            DB::table('ArqueoCaja')->where('idArqueoCaja', $arqueo->idArqueoCaja)->update([
                 'Estatus'    => 'D',
                 'updated_at' => now()
             ]);
