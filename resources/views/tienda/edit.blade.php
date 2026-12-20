@@ -154,7 +154,7 @@
 </div>
 @endsection
 @push('js')
-<script src="https://jsdelivr.net"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/js/bootstrap-select.min.js"></script>
 <script>
 document.addEventListener("DOMContentLoaded", function () {
     const canvas = document.getElementById("canvasFirma");

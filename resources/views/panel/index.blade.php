@@ -4,7 +4,7 @@
 
 @push('css')
 <link href="https://jsdelivr.net" rel="stylesheet" />
-<script src="https://jsdelivr.net"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/js/bootstrap-select.min.js"></script>
 <style>
     .dashboard-card {
         transition: transform 0.18s ease, box-shadow 0.18s ease;

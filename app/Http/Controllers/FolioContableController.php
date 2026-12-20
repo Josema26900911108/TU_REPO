@@ -278,17 +278,22 @@ class FolioContableController extends Controller
     /**
      * Vista imprimible de Póliza Contable (Voucher de Diario / Egreso / Ingreso)
      */
-    public function imprimir($idFolio)
-    {
-        $fkTienda = session('user_fkTienda');
+public function imprimir($idFolio)
+{
+    $fkTienda = session('user_fkTienda');
 
-        $tienda = DB::table('tienda')->where('idTienda', $fkTienda)->first();
-        $folio = DB::table('Folio as f')
-            ->leftJoin('comprobantes as c', 'c.id', '=', 'f.fkComprobante')
-            ->where('f.idFolio', $idFolio)
-            ->where('f.fkTienda', $fkTienda)
-            ->select('f.*', 'c.tipo_comprobante')
-            ->firstOrFail();
+    $tienda = DB::table('tienda')->where('idTienda', $fkTienda)->first();
+
+    $folio = DB::table('Folio as f')
+        ->leftJoin('comprobantes as c', 'c.id', '=', 'f.fkComprobante')
+        ->where('f.idFolio', $idFolio)
+        ->where('f.fkTienda', $fkTienda)
+        ->select('f.*', 'c.tipo_comprobante')
+        ->first();
+
+    if (!$folio) {
+        abort(404, 'Póliza contable no encontrada.');
+    }
 
         $detalles = DB::table('DetalleFolio as df')
             ->join('cuentas_contables as cc', 'cc.id', '=', 'df.fkCuenetaContable')
