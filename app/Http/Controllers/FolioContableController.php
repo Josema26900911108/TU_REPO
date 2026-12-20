@@ -7,6 +7,8 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Exception;
+use Throwable;
+
 
 class FolioContableController extends Controller
 {
@@ -94,7 +96,7 @@ class FolioContableController extends Controller
             });
         }
 
-        $folios = $queryFolios->orderBy('f.idFolio', 'desc')->paginate(15)->withQueryString();
+        $folios = $queryFolios->orderBy('f.idFolio', 'desc')->paginate(15)->appends($request->query());
 
         return view('contabilidad.folios.index', compact(
             'comprobantes',
@@ -164,14 +166,18 @@ class FolioContableController extends Controller
 
             // 2. Validar disponibilidad de fondos acumulada por cuenta de Activo (01.01.% y 01.03.%)
             foreach ($salidasPorCuenta as $idCuenta => $totalSalida) {
-                $cuenta = DB::table('cuentas_contables')
-                    ->where('id', $idCuenta)
-                    ->where('fkTienda', $fkTienda)
-                    ->lockForUpdate()
-                    ->first();
+                $queryCuenta = DB::table('cuentas_contables')->where('id', $idCuenta);
+
+                if (Schema::hasColumn('cuentas_contables', 'fkTienda')) {
+                    $queryCuenta->where(function ($q) use ($fkTienda) {
+                        $q->where('fkTienda', $fkTienda)->orWhereNull('fkTienda');
+                    });
+                }
+
+                $cuenta = $queryCuenta->lockForUpdate()->first();
 
                 if (!$cuenta) {
-                    throw new Exception("La cuenta contable ID {$idCuenta} no pertenece a esta tienda.");
+                    throw new Exception("La cuenta contable ID {$idCuenta} no existe o no pertenece a esta tienda.");
                 }
 
                 if (str_starts_with((string) $cuenta->formula, '01.01.') || str_starts_with((string) $cuenta->formula, '01.03.')) {
@@ -202,17 +208,23 @@ class FolioContableController extends Controller
             $descripcionFinal = mb_substr(trim($request->descripcion . $refTexto), 0, 255);
 
             // 4. Insertar cabecera en `Folio`
+            // 4. Insertar cabecera en `Folio`
             $datosFolio = [
                 'FechaContabilizacion' => $request->fecha_contable . ' ' . now()->format('H:i:s'),
                 'cabecera'             => $request->categoria_operacion,
                 'descripcion'          => $descripcionFinal,
-                'idOrigen'             => 0, // 0 = Movimiento contable/bancario fuera de turno de caja
-                'TipoMovimiento'       => $request->TipoFolio,
+                'idOrigen'             => 0,
+                'TipoMovimiento'       => $request->TipoFolio,   // char(3) -> 'A', 'M' o 'F'
+                'TipoFolio'            => $request->TipoFolio,   // char(1) -> 'A', 'M' o 'F'
+                'EstatusContable'      => 'A',                   // char(1) -> 'A' (Activo/Contabilizado)
                 'fkComprobante'        => $request->comprobante_id ?: null,
                 'fkTienda'             => $fkTienda,
+                'fkUsuario'            => Auth::id(),
                 'created_at'           => now(),
                 'updated_at'           => now(),
             ];
+
+
 
             if (Schema::hasColumn('Folio', 'fkUsuario')) {
                 $datosFolio['fkUsuario'] = Auth::id();
@@ -221,16 +233,21 @@ class FolioContableController extends Controller
             $idFolio = DB::table('Folio')->insertGetId($datosFolio);
 
             // 5. Insertar partidas en `DetalleFolio`
+            // 5. Insertar partidas en `DetalleFolio`
             foreach ($cuentasIds as $idx => $idCuenta) {
                 DB::table('DetalleFolio')->insert([
                     'fkFolio'           => $idFolio,
                     'fkCuenetaContable' => $idCuenta,
                     'Monto'             => round((float) $montos[$idx], 2),
                     'Naturaleza'        => strtoupper(trim($lados[$idx])),
+                    'tipo_arqueo'       => 'NO_APLICA',
+                    'fkTienda'          => $fkTienda,
+                    'fkUsuario'         => Auth::id(),
                     'created_at'        => now(),
                     'updated_at'        => now(),
                 ]);
             }
+
 
             DB::commit();
             return response()->json([
@@ -238,13 +255,14 @@ class FolioContableController extends Controller
                 'message' => "Póliza contable #{$idFolio} contabilizada correctamente por Q " . number_format($sumaDebe, 2) . ".",
                 'idFolio' => $idFolio,
             ]);
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => $e->getMessage(),
             ], 422);
         }
+
     }
 
     public function show($idFolio)
