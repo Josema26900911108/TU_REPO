@@ -121,40 +121,38 @@ public function obtenerdetalles(Request $request)
         $comprobanteId = $request->idcomprobante;
         $fkTienda      = session('user_fkTienda');
 
+        // Subconsulta limpia para obtener el saldo por cuenta en la tienda actual
+        $saldosSub = DB::table('detallefolio as df')
+            ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+            ->where('f.fkTienda', $fkTienda)
+            ->select(
+                'df.fkCuenetaContable',
+                DB::raw("COALESCE(SUM(CASE WHEN df.Naturaleza = 'D' THEN df.Monto ELSE -df.Monto END), 0) as saldo_disponible")
+            )
+            ->groupBy('df.fkCuenetaContable');
+
         $detallecomprobante = DB::table('detalle_comprobantes as dc')
             ->join('cuentas_contables as cc', 'cc.id', '=', 'dc.fkCuentaContable')
-            ->leftJoin('detallefolio as df', 'df.fkCuenetaContable', '=', 'cc.id')
-            ->leftJoin('folio as f', function ($join) use ($fkTienda) {
-                $join->on('f.idFolio', '=', 'df.fkFolio')
-                     ->where('f.fkTienda', '=', $fkTienda);
+            ->leftJoinSub($saldosSub, 'saldos', function ($join) {
+                $join->on('saldos.fkCuenetaContable', '=', 'cc.id');
             })
             ->where('dc.fkComprobante', $comprobanteId)
-            ->groupBy(
-                'dc.id',
-                'cc.id',
-                'cc.formula',
-                'cc.nombre',
-                'dc.formula',
-                'dc.Naturaleza',
-                'dc.valorminimo',
-                'dc.tipo_arqueo'
-            )
             ->select(
                 'dc.id as id_detalle',
                 'cc.id as idcuentacontable',
                 'cc.formula as codigo_cuenta',
                 'dc.formula',
                 'cc.nombre',
+                'dc.nombre as descripcion_detalle',
                 'dc.Naturaleza',
                 'dc.valorminimo as resultado',
                 'dc.tipo_arqueo',
-                DB::raw("COALESCE(SUM(CASE WHEN f.idFolio IS NOT NULL AND df.Naturaleza = 'D' THEN df.Monto ELSE 0 END), 0) - 
-                         COALESCE(SUM(CASE WHEN f.idFolio IS NOT NULL AND df.Naturaleza = 'H' THEN df.Monto ELSE 0 END), 0) as saldo_disponible")
+                DB::raw('COALESCE(saldos.saldo_disponible, 0) as saldo_disponible')
             )
             ->get();
 
         return response()->json($detallecomprobante);
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) { // \Throwable captura también errores fatales de PHP/clases
         return response()->json([
             'error'   => 'Error al ejecutar la consulta',
             'detalle' => $e->getMessage()
