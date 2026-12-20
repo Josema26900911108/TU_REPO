@@ -26,8 +26,8 @@ class EstadosFinancierosController extends Controller
             ->get();
 
         // Sumas acumuladas históricas hasta fechaFin (Balance General)
-        $movsAcumulados = DB::table('detallefolio as df')
-            ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+        $movsAcumulados = DB::table('DetalleFolio as df')
+            ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
             ->where('f.fkTienda', $fkTienda)
             ->whereDate('f.FechaContabilizacion', '<=', $fechaFin)
             ->groupBy('df.fkCuenetaContable')
@@ -40,8 +40,8 @@ class EstadosFinancierosController extends Controller
             ->keyBy('idCuenta');
 
         // Sumas del período (Estado de Resultados)
-        $movsPeriodo = DB::table('detallefolio as df')
-            ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+        $movsPeriodo = DB::table('DetalleFolio as df')
+            ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
             ->where('f.fkTienda', $fkTienda)
             ->whereDate('f.FechaContabilizacion', '>=', $fechaInicio)
             ->whereDate('f.FechaContabilizacion', '<=', $fechaFin)

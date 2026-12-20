@@ -100,7 +100,7 @@ public function arqueoCaja()
             throw new \Exception("El comprobante seleccionado no tiene cuentas contables configuradas en detalle_comprobantes.");
         }
 
-        // 3. Evaluar fórmulas y guardar en 'detallefolio'
+        // 3. Evaluar fórmulas y guardar en 'DetalleFolio'
         foreach ($cuentasComprobante as $cc) {
             $formulaCuenta = $cc->formula ?? 'A';
             $exprCuenta = str_replace('A', (string) $montoA, $formulaCuenta);

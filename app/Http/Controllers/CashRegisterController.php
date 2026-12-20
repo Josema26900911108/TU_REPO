@@ -1156,8 +1156,8 @@ public function cerrarTurno(Request $request, $id)
                 }
 
                     if (str_starts_with((string) $cuenta->formula, '01.')) {
-                        $saldoCuenta = DB::table('detallefolio as df')
-                            ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+                        $saldoCuenta = DB::table('DetalleFolio as df')
+                            ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
                             ->where('f.fkTienda', $fkTienda)
                             ->where('df.fkCuenetaContable', $idCuenta)
                             ->selectRaw("
@@ -1204,7 +1204,7 @@ public function cerrarTurno(Request $request, $id)
         string $origen,
         string $descripcion
     ): int {
-        $idFolio = DB::table('folio')->insertGetId([
+        $idFolio = DB::table('Folio')->insertGetId([
             'FechaContabilizacion' => now(),
             'cabecera'             => $origen,
             'descripcion'          => $descripcion,
@@ -1228,7 +1228,7 @@ public function cerrarTurno(Request $request, $id)
             $lado       = strtoupper($lados[$idx]);
             $montoLinea = round((float) $montos[$idx], 2);
             $tipoArq    = strtoupper($tiposArqueo[$idx] ?? 'NO_APLICA');
-DB::table('detallefolio')->insert([
+DB::table('DetalleFolio')->insert([
     'fkFolio'           => $idFolio,
     'fkCuenetaContable' => $idCuenta, // <-- Nombre exacto en tu BD
     'Monto'             => $montoLinea,

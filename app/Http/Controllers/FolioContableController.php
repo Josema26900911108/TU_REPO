@@ -40,8 +40,8 @@ class FolioContableController extends Controller
 
         // 2. Catálogo completo de cuentas de movimiento (con saldo actual incluido para Folio Libre)
         $cuentas = DB::table('cuentas_contables as cc')
-            ->leftJoin('detallefolio as df', 'df.fkCuenetaContable', '=', 'cc.id')
-            ->leftJoin('folio as f', function ($join) use ($fkTienda) {
+            ->leftJoin('DetalleFolio as df', 'df.fkCuenetaContable', '=', 'cc.id')
+            ->leftJoin('Folio as f', function ($join) use ($fkTienda) {
                 $join->on('f.idFolio', '=', 'df.fkFolio')
                      ->where('f.fkTienda', '=', $fkTienda);
             })
@@ -65,15 +65,15 @@ class FolioContableController extends Controller
         });
 
         // 4. Listado histórico de pólizas con filtros
-        $queryFolios = DB::table('folio as f')
+        $queryFolios = DB::table('Folio as f')
             ->leftJoin('comprobantes as c', 'c.id', '=', 'f.fkComprobante')
             ->where('f.fkTienda', $fkTienda)
             ->select(
                 'f.*',
                 'c.tipo_comprobante',
                 'c.ClaveVista',
-                DB::raw("(SELECT COALESCE(SUM(Monto), 0) FROM detallefolio WHERE fkFolio = f.idFolio AND Naturaleza = 'D') as total_debe"),
-                DB::raw("(SELECT COALESCE(SUM(Monto), 0) FROM detallefolio WHERE fkFolio = f.idFolio AND Naturaleza = 'H') as total_haber")
+                DB::raw("(SELECT COALESCE(SUM(Monto), 0) FROM DetalleFolio WHERE fkFolio = f.idFolio AND Naturaleza = 'D') as total_debe"),
+                DB::raw("(SELECT COALESCE(SUM(Monto), 0) FROM DetalleFolio WHERE fkFolio = f.idFolio AND Naturaleza = 'H') as total_haber")
             );
 
         if ($request->filled('fecha_inicio')) {
@@ -175,8 +175,8 @@ class FolioContableController extends Controller
                 }
 
                 if (str_starts_with((string) $cuenta->formula, '01.01.') || str_starts_with((string) $cuenta->formula, '01.03.')) {
-                    $saldoActual = DB::table('detallefolio as df')
-                        ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+                    $saldoActual = DB::table('DetalleFolio as df')
+                        ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
                         ->where('f.fkTienda', $fkTienda)
                         ->where('df.fkCuenetaContable', $idCuenta)
                         ->selectRaw("
@@ -201,7 +201,7 @@ class FolioContableController extends Controller
             $refTexto = $request->filled('referencia') ? " [Ref: " . trim($request->referencia) . "]" : '';
             $descripcionFinal = mb_substr(trim($request->descripcion . $refTexto), 0, 255);
 
-            // 4. Insertar cabecera en `folio`
+            // 4. Insertar cabecera en `Folio`
             $datosFolio = [
                 'FechaContabilizacion' => $request->fecha_contable . ' ' . now()->format('H:i:s'),
                 'cabecera'             => $request->categoria_operacion,
@@ -214,15 +214,15 @@ class FolioContableController extends Controller
                 'updated_at'           => now(),
             ];
 
-            if (Schema::hasColumn('folio', 'fkUsuario')) {
+            if (Schema::hasColumn('Folio', 'fkUsuario')) {
                 $datosFolio['fkUsuario'] = Auth::id();
             }
 
-            $idFolio = DB::table('folio')->insertGetId($datosFolio);
+            $idFolio = DB::table('Folio')->insertGetId($datosFolio);
 
-            // 5. Insertar partidas en `detallefolio`
+            // 5. Insertar partidas en `DetalleFolio`
             foreach ($cuentasIds as $idx => $idCuenta) {
-                DB::table('detallefolio')->insert([
+                DB::table('DetalleFolio')->insert([
                     'fkFolio'           => $idFolio,
                     'fkCuenetaContable' => $idCuenta,
                     'Monto'             => round((float) $montos[$idx], 2),
@@ -251,7 +251,7 @@ class FolioContableController extends Controller
     {
         $fkTienda = session('user_fkTienda');
 
-        $folio = DB::table('folio as f')
+        $folio = DB::table('Folio as f')
             ->leftJoin('comprobantes as c', 'c.id', '=', 'f.fkComprobante')
             ->where('f.idFolio', $idFolio)
             ->where('f.fkTienda', $fkTienda)
@@ -262,7 +262,7 @@ class FolioContableController extends Controller
             return response()->json(['error' => 'Póliza no encontrada'], 404);
         }
 
-        $detalles = DB::table('detallefolio as df')
+        $detalles = DB::table('DetalleFolio as df')
             ->join('cuentas_contables as cc', 'cc.id', '=', 'df.fkCuenetaContable')
             ->where('df.fkFolio', $idFolio)
             ->orderBy('df.Naturaleza', 'asc') // D primero, luego H
@@ -283,14 +283,14 @@ class FolioContableController extends Controller
         $fkTienda = session('user_fkTienda');
 
         $tienda = DB::table('tienda')->where('idTienda', $fkTienda)->first();
-        $folio = DB::table('folio as f')
+        $folio = DB::table('Folio as f')
             ->leftJoin('comprobantes as c', 'c.id', '=', 'f.fkComprobante')
             ->where('f.idFolio', $idFolio)
             ->where('f.fkTienda', $fkTienda)
             ->select('f.*', 'c.tipo_comprobante')
             ->firstOrFail();
 
-        $detalles = DB::table('detallefolio as df')
+        $detalles = DB::table('DetalleFolio as df')
             ->join('cuentas_contables as cc', 'cc.id', '=', 'df.fkCuenetaContable')
             ->where('df.fkFolio', $idFolio)
             ->orderBy('df.Naturaleza', 'asc')
@@ -317,7 +317,7 @@ class FolioContableController extends Controller
         try {
             $fkTienda = session('user_fkTienda');
 
-            $folioOriginal = DB::table('folio')
+            $folioOriginal = DB::table('Folio')
                 ->where('idFolio', $idFolio)
                 ->where('fkTienda', $fkTienda)
                 ->lockForUpdate()
@@ -337,7 +337,7 @@ class FolioContableController extends Controller
                 throw new Exception("La póliza #{$idFolio} pertenece al Turno de Caja #{$folioOriginal->idOrigen}. Debe gestionarse desde el cierre/arqueo de caja.");
             }
 
-            $detallesOriginales = DB::table('detallefolio')
+            $detallesOriginales = DB::table('DetalleFolio')
                 ->where('fkFolio', $idFolio)
                 ->get();
 
@@ -350,8 +350,8 @@ class FolioContableController extends Controller
                 if (strtoupper($det->Naturaleza) === 'D') {
                     $cuenta = DB::table('cuentas_contables')->where('id', $det->fkCuenetaContable)->first();
                     if ($cuenta && (str_starts_with($cuenta->formula, '01.01.') || str_starts_with($cuenta->formula, '01.03.'))) {
-                        $saldoActual = DB::table('detallefolio as df')
-                            ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+                        $saldoActual = DB::table('DetalleFolio as df')
+                            ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
                             ->where('f.fkTienda', $fkTienda)
                             ->where('df.fkCuenetaContable', $cuenta->id)
                             ->selectRaw("
@@ -384,17 +384,17 @@ class FolioContableController extends Controller
                 'updated_at'           => now(),
             ];
 
-            if (Schema::hasColumn('folio', 'fkUsuario')) {
+            if (Schema::hasColumn('Folio', 'fkUsuario')) {
                 $datosReversion['fkUsuario'] = Auth::id();
             }
 
-            $idFolioReversion = DB::table('folio')->insertGetId($datosReversion);
+            $idFolioReversion = DB::table('Folio')->insertGetId($datosReversion);
 
             // 2. Insertar partidas invertidas (D -> H y H -> D)
             foreach ($detallesOriginales as $det) {
                 $ladoInvertido = (strtoupper($det->Naturaleza) === 'D') ? 'H' : 'D';
 
-                DB::table('detallefolio')->insert([
+                DB::table('DetalleFolio')->insert([
                     'fkFolio'           => $idFolioReversion,
                     'fkCuenetaContable' => $det->fkCuenetaContable,
                     'Monto'             => round((float) $det->Monto, 2),
@@ -404,9 +404,9 @@ class FolioContableController extends Controller
                 ]);
             }
 
-            // 3. Marcar visualmente la descripción del folio original para auditoría
+            // 3. Marcar visualmente la descripción del Folio original para auditoría
             $marcaOriginal = mb_substr("{$folioOriginal->descripcion} [ANULADA POR PÓLIZA #{$idFolioReversion}]", 0, 255);
-            DB::table('folio')
+            DB::table('Folio')
                 ->where('idFolio', $idFolio)
                 ->update([
                     'descripcion' => $marcaOriginal,

@@ -65,8 +65,8 @@ public function updateNaturaleza(Request $request)
             $naturalezaAnterior = $detalleAnterior->Naturaleza;
 
             $teniaMovimientos = 0;
-            if (\Illuminate\Support\Facades\Schema::hasTable('folio')) {
-                $teniaMovimientos = DB::table('folio')
+            if (\Illuminate\Support\Facades\Schema::hasTable('Folio')) {
+                $teniaMovimientos = DB::table('Folio')
                     ->where('fkComprobante', $detalleAnterior->fkComprobante)
                     ->exists() ? 1 : 0;
             }
@@ -122,8 +122,8 @@ public function obtenerdetalles(Request $request)
         $fkTienda      = session('user_fkTienda');
 
         // Subconsulta limpia para obtener el saldo por cuenta en la tienda actual
-        $saldosSub = DB::table('detallefolio as df')
-            ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+        $saldosSub = DB::table('DetalleFolio as df')
+            ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
             ->where('f.fkTienda', $fkTienda)
             ->select(
                 'df.fkCuenetaContable',
@@ -330,7 +330,7 @@ public function updateArqueo(Request $request)
             $valorAnterior   = $detalleAnterior->tipo_arqueo;
 
             // 2. Verificar si el comprobante ya tiene movimientos contables registrados en folios
-            $teniaMovimientos = DB::table('detallefolio')
+            $teniaMovimientos = DB::table('DetalleFolio')
                 ->where('fkCuenetaContable', $detalleAnterior->fkComprobante)
                 ->exists() ? 1 : 0;
 

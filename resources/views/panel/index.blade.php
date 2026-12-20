@@ -58,7 +58,7 @@
             ->where('estado', 1)
             ->count();
 
-        $polizasMesActual = \Illuminate\Support\Facades\DB::table('folio')
+        $polizasMesActual = \Illuminate\Support\Facades\DB::table('Folio')
             ->where('fkTienda', $fkTiendaPanel)
             ->whereMonth('FechaContabilizacion', now()->month)
             ->whereYear('FechaContabilizacion', now()->year)
@@ -71,8 +71,8 @@
                 ->count();
         }
 
-        $saldoTesoreria = \Illuminate\Support\Facades\DB::table('detallefolio as df')
-            ->join('folio as f', 'f.idFolio', '=', 'df.fkFolio')
+        $saldoTesoreria = \Illuminate\Support\Facades\DB::table('DetalleFolio as df')
+            ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
             ->join('cuentas_contables as cc', 'cc.id', '=', 'df.fkCuenetaContable')
             ->where('f.fkTienda', $fkTiendaPanel)
             ->where(function ($q) {
