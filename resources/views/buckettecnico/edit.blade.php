@@ -1414,8 +1414,9 @@ function guardarOverlayFoto() {
 // =========================================================================
 const ordenActualCache = "{{ $orden->Orden }}";
 const expedienteIdActual = "{{ $id3 ?? 0 }}";
-const llaveCache = 'cache_materiales_' + ordenActualCache;
-window.CLAVE_CACHE_COMBOS = 'combos_orden_' + ordenActualCache;
+const llaveCache = 'cache_materiales_exp_' + expedienteIdActual;
+window.CLAVE_CACHE_COMBOS = 'combos_orden_exp_' + expedienteIdActual;
+
 const estatusOrdenActual = "{{ strtoupper(trim($orden->Status ?? '')) }}";
 const TRES_DIAS_MS = 3 * 24 * 60 * 60 * 1000;
 
