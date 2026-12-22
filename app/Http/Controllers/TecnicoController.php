@@ -2960,28 +2960,38 @@ public function operartrabajo(Request $request, Tecnico $tecnico, Expedientetecn
         // SECCIÓN A: PROCESAR ELEMENTOS BORRADOS (DEVOLUCIÓN FIFO)
         // =================================================================
         if (!empty($eliminadosInput)) {
-            // Buscamos las salidas eliminadas asegurando que apunte al TIPOMOVIMIENTO o ESTATUS real
+            // 1. Buscamos las salidas eliminadas asegurando incluir todas las banderas de movimiento y estatus
             $salidasAEliminar = MovimientoMaterial::whereIn('id', $eliminadosInput)
                 ->where('fkExpediente', $expediente->id)
                 ->where(function($query) {
-                    $query->where('TIPOMOVIMIENTO', 'CONSUMO') // La bandera real de tus inserts anteriores
+                    $query->where('TIPOMOVIMIENTO', 'CONSUMO')
                           ->orWhere('TIPOMOVIMIENTO', 'INSTALADO')
                           ->orWhere('TIPOMOVIMIENTO', 'CONSUMO_INSTALACION')
-                          ->Where('ESTATUS', 'INSTALADO'); // Por si se guardó en la columna de estatus
+                          ->orWhere('TIPOMOVIMIENTO', 'CONSUMO_INSTALACION_SIN_STOCK')
+                          ->orWhere('ESTATUS', 'INSTALADO')
+                          ->orWhere('ESTATUS', 'INSTALADO_CERRADO');
                 })
                 ->get();
 
             foreach ($salidasAEliminar as $salida) {
-                
-                // 1. Identificamos si el ítem que estamos borrando de la orden del cliente es seriado o misceláneo
-                $serieLimpia = preg_replace('/\s+/', '', strtoupper($salida->serie));
-                $esSeriadoEliminado = !in_array($serieLimpia, ['-', '0', 'N/A', 'NA', ''], true);
+                $tipoSalida  = strtoupper(trim((string) $salida->TIPO));
+                $skuSalida   = strtoupper(trim((string) $salida->SKU));
+                $serieLimpia = preg_replace('/\s+/', '', strtoupper((string) $salida->serie));
+
+                // Detectar si es Mano de Obra para no devolver stock físico ni tratar 'S/N' como serie
+                $esManoDeObra = (
+                    $tipoSalida === 'MO' ||
+                    str_starts_with($skuSalida, '340') ||
+                    $salida->CENTRO === 'CF'
+                );
+
+                // Incluimos 'S/N' y 'SN' en las excepciones de serie
+                $esSeriadoEliminado = !$esManoDeObra && !in_array($serieLimpia, ['-', '0', 'N/A', 'NA', 'S/N', 'SN', ''], true);
 
                 if ($esSeriadoEliminado) {
                     // =================================================================
                     // CASO A: REVERTIR MATERIAL SERIADO (Revivir fila original)
                     // =================================================================
-                    // Buscamos la fila original del técnico que el sistema apagó como 'AGOTADO'
                     $origenSeriado = DB::table('movimientomateriales')
                         ->where('fkTecnico', $id_tecnico)
                         ->where('SKU', $salida->SKU)
@@ -2991,13 +3001,12 @@ public function operartrabajo(Request $request, Tecnico $tecnico, Expedientetecn
                         ->first();
 
                     if ($origenSeriado) {
-                        // Devolvemos la cantidad exacta, y la volvemos a encender en 'I' y 'DISPONIBLE'
                         DB::table('movimientomateriales')
                             ->where('id', $origenSeriado->id)
                             ->update([
                                 'cantidad'       => 1,
-                                'Status'         => 'I', // Vuelve a estar activo en el bucket
-                                'ESTATUS'        => 'DISPONIBLE', // Vuelve a estar disponible para usar
+                                'Status'         => 'I',
+                                'ESTATUS'        => 'DISPONIBLE',
                                 'Modificado_el'  => $ahora,
                                 'fkExpediente'   => null, 
                                 'Modificado_por' => $nombreUsuario,
@@ -3006,50 +3015,48 @@ public function operartrabajo(Request $request, Tecnico $tecnico, Expedientetecn
                     }
                 } else {
                     // =================================================================
-                    // CASO B: REVERTIR MATERIAL MISCELÁNEO (Adición de volumen por FIFO)
+                    // CASO B: REVERTIR MATERIAL MISCELÁNEO (FIFO) O ELIMINAR MANO DE OBRA
                     // =================================================================
-                    // Buscamos la fila base activa del técnico donde reside el volumen del SKU
-         $origenMiscelaneo = DB::table('movimientomateriales')
-                        ->where('SKU', $salida->SKU)
-                        ->where('CENTRO', $salida->CENTRO)
-                        ->where('fkTienda', $fkTienda)
-                        ->where('Naturaleza', 'E') // Solo sumamos a entradas legítimas
-                        ->orderBy('id', 'desc')
-                        ->first();
+                    // Solo devolvemos stock físico si NO es Mano de Obra y NO fue un consumo sin stock
+                    if (!$esManoDeObra && $salida->TIPOMOVIMIENTO !== 'CONSUMO_INSTALACION_SIN_STOCK') {
+                        $origenMiscelaneo = DB::table('movimientomateriales')
+                            ->where('SKU', $salida->SKU)
+                            ->where('CENTRO', $salida->CENTRO)
+                            ->where('fkTienda', $fkTienda)
+                            ->where('fkTecnico', $id_tecnico)
+                            ->where('Naturaleza', 'E')
+                            ->where('id', '!=', $salida->id)
+                            ->orderBy('id', 'desc')
+                            ->first();
 
-                    if ($origenMiscelaneo) {
-                        // Le sumamos de vuelta la cantidad que se había descontado
-                        DB::table('movimientomateriales')
-                            ->where('id', $origenMiscelaneo->id)
-                            ->update([
-                                'cantidad'       => $origenMiscelaneo->cantidad + floatval($salida->cantidad),
-                                'ESTATUS'        => 'DISPONIBLE', // Aseguramos que vuelva a estar disponible
-                                'TIPOMOVIMIENTO' => 'ENTRADA', // Revertimos a entrada para FIFO
-                                'Status'         => 'I', // Vuelve a estar activo en el bucket
-                                'Modificado_el'  => $ahora,
-                                'fkExpediente'   => null,
-                                'fkTecnico'      => $id_tecnico,
-                                'Modificado_por' => $nombreUsuario,
-                                'updated_at'     => $ahora
-                            ]);
+                        if ($origenMiscelaneo) {
+                            DB::table('movimientomateriales')
+                                ->where('id', $origenMiscelaneo->id)
+                                ->update([
+                                    'cantidad'       => $origenMiscelaneo->cantidad + floatval($salida->cantidad),
+                                    'ESTATUS'        => 'DISPONIBLE',
+                                    'TIPOMOVIMIENTO' => 'ENTRADA',
+                                    'Status'         => 'I',
+                                    'Modificado_el'  => $ahora,
+                                    'fkExpediente'   => null,
+                                    'fkTecnico'      => $id_tecnico,
+                                    'Modificado_por' => $nombreUsuario,
+                                    'updated_at'     => $ahora
+                                ]);
+                        }
                     }
 
-                    // LIMPIEZA DE BITÁCORA: Eliminamos la fila clonada de 'TRANSITO_INSTALACION' 
-                    // que tu código inyectó en el insert del Caso B de materiales para no dejar basura.
+                    // LIMPIEZA DE BITÁCORA: Eliminamos la fila del expediente (Misceláneo o Mano de Obra)
                     DB::table('movimientomateriales')
                         ->where('fkExpediente', $expediente->id)
-                        ->where('fkTecnico', $id_tecnico)
                         ->where('SKU', $salida->SKU)
                         ->where('id', $salida->id)
                         ->delete();
 
                     DB::table('pagotecnico')
-                    ->where('id', $salida->id)
-                    ->delete();
-                
-
+                        ->where('id', $salida->id)
+                        ->delete();
                 }
-
 
                 // 3. Eliminamos el registro de pago o destajo asociado a esta acción borrada
                 DB::table('pagotecnico')
@@ -3059,8 +3066,8 @@ public function operartrabajo(Request $request, Tecnico $tecnico, Expedientetecn
                     ->delete();
 
             } // <<< FIN DEL BUCLE FOREACH DE ELIMINADOS >>>
-
         }
+
 
                 if (empty($skusInput)) {
             DB::commit();
@@ -3100,17 +3107,24 @@ public function operartrabajo(Request $request, Tecnico $tecnico, Expedientetecn
                 continue; // Saltar si ya existe para evitar duplicación
             }
 
-            // Buscar en el maestro de artículos
-            $maestroItem = DB::table('MaterialManoObra')
-                ->where('SKU', $skuActual)
-                ->where('fkTienda', $fkTienda)
-                ->first();
+// Buscar en el maestro de artículos (filtrado por tienda)
+$maestroItem = DB::table('MaterialManoObra')
+    ->where('SKU', $skuActual)
+    ->where('fkTienda', $fkTienda)
+    ->first();
 
-            $tipoItem = $maestroItem ? $maestroItem->CATEGORIA : 'MATERIAL'; 
+$esMOEnArbol = DB::table('arbolmanoobra')
+    ->where('fkTienda', $fkTienda)
+    ->where('SKU', $skuActual)
+    ->where('Tipo_servicio', 'MO')
+    ->exists();
 
-            if ($tipoItem === 'MANO DE OBRA' || $tipoItem === 'MANO OBRA') {
-                $tipoItem = 'MO';
-            }
+$tipoItem = $maestroItem ? $maestroItem->CATEGORIA : ($esMOEnArbol ? 'MO' : 'MATERIAL');
+
+if ($tipoItem === 'MANO DE OBRA' || $tipoItem === 'MANO OBRA' || $esMOEnArbol) {
+    $tipoItem = 'MO';
+}
+
 
             // Jerarquía de precios basada en el código alfanumérico del técnico
             $tecnicoCodigo = DB::table('tecnico')->where('id', $id_tecnico)->value('codigo') ?? '';
@@ -3435,8 +3449,9 @@ if ($request->input('estatus') === 'S') {
             ->where('id', $id_tecnico)
             ->value('codigo') ?? '';
 
-        // 2. Buscamos el registro en el catálogo respetando la estricta jerarquía de prioridades
+        // 1. Buscar tarifa en MaterialManoObra (filtrado por tienda)
         $costoUnidad = Materialmanoobra::where('SKU', $skuActual)
+            ->where('fkTienda', $fkTienda)
             ->where(function ($query) use ($fkTienda, $tecnicoCodigo) {
                 $query->where('centrocostoespecifico', '=', $tecnicoCodigo) 
                       ->orWhere('centrocostoespecifico', '=', $fkTienda)    
@@ -3452,9 +3467,12 @@ if ($request->input('estatus') === 'S') {
             END ASC", [$tecnicoCodigo, $tecnicoCodigo, $fkTienda])
             ->first();
 
-        // Identificar el tipo de ítem dando prioridad al catálogo maestro (MaterialManoObra)
-        $categoriaCatalogo = $costoUnidad ? strtoupper(trim($costoUnidad->CATEGORIA ?? '')) : '';
-        $tipoCatalogo      = $costoUnidad ? strtoupper(trim($costoUnidad->TIPO ?? '')) : '';
+        // 2. Respaldo en arbolmanoobra por si aún no tiene fila en MaterialManoObra
+        $nodoArbolMO = DB::table('arbolmanoobra')
+            ->where('fkTienda', $fkTienda)
+            ->where('SKU', $skuActual)
+            ->select('nombre', 'Tipo_servicio')
+            ->first();
 
         $tipoMov = DB::table('movimientomateriales')
             ->where('SKU', $skuActual)
@@ -3463,10 +3481,14 @@ if ($request->input('estatus') === 'S') {
             ->where('fkExpediente', $expediente->id)
             ->value('TIPO');
 
-        $tipoItem = strtoupper(trim($tipoMov ?? ''));
+        $categoriaCatalogo = $costoUnidad ? strtoupper(trim($costoUnidad->CATEGORIA ?? '')) : '';
+        $tipoCatalogo      = $costoUnidad ? strtoupper(trim($costoUnidad->TIPO ?? '')) : '';
+        $tipoArbol         = $nodoArbolMO ? strtoupper(trim($nodoArbolMO->Tipo_servicio ?? '')) : '';
+        $tipoItem          = strtoupper(trim($tipoMov ?? ''));
 
-        // Determinar estrictamente si es Mano de Obra (nunca por defecto si es MATERIAL o TE04)
+        // FILTRO 1: ¿Es Mano de Obra?
         $esManoDeObra = (
+            $tipoArbol === 'MO' ||
             $categoriaCatalogo === 'MANO DE OBRA' ||
             $categoriaCatalogo === 'MANO OBRA' ||
             $tipoCatalogo === 'MO' ||
@@ -3486,7 +3508,6 @@ if ($request->input('estatus') === 'S') {
             $tipoCatalogoMaestro = $costoUnidad->TIPO ?? 'CARGAR EN CATALOGO MAESTRO';
         }
 
-        // 3. Historial de Movimiento de Servicio (ÚNICAMENTE si es Mano de Obra real)
         if ($esManoDeObra) {
             $precioUnitario = $costoUnidad ? ($costoUnidad->COSTOPAGO ?? 0) : 0;
 
@@ -3499,43 +3520,51 @@ if ($request->input('estatus') === 'S') {
                     'Naturaleza' => 'H',
                 ], 
                 [
-                    'Descripcion' => $costoUnidad->Descripcion ?? "Servicio $skuActual",
+                    'Descripcion' => $costoUnidad->Descripcion ?? ($nodoArbolMO->nombre ?? "Servicio $skuActual"),
                     'OBS'         => 'Pago por servicio tecnico (Mano de Obra)',
                     'Cantidad'    => $cantidadRequerida,
                     'COSTOPAGO'   => $cantidadRequerida * $precioUnitario,
                     'Status'      => 'S',
                 ]
             );  
+
+            continue; // Sale aquí: jamás crea Producto ni movimiento 221
         }
 
-        // Si es mano de obra, saltamos el bloque de inventario físico
-        if ($esManoDeObra) {
-            continue; 
-        }
-        // =================================================================
-        // NUEVA VALIDACIÓN: Creación dinámica del producto ausente
-        // =================================================================
+        // FILTRO 2: Solo si está confirmado como Material Físico puede tocar 'productos'
+        $esMaterialConfirmado = (
+            in_array($categoriaCatalogo, ['MATERIAL', 'MATERIALES'], true) ||
+            in_array($tipoCatalogo, ['MA', 'MATERIAL', 'TE04'], true) ||
+            in_array($tipoItem, ['MA', 'MATERIAL', 'TE04'], true) ||
+            DB::table('materialexistentesap')->where('fkTienda', $fkTienda)->where('SKU', $skuActual)->exists()
+        );
+
         if (!$producto) {
-            // Generamos un nombre por defecto en caso de que tampoco exista en el catálogo maestro
-            $nombreProducto = $costoUnidad->Descripcion ?? "Producto SKU $skuActual";
-            
-            // Cortamos el nombre a 80 caracteres para evitar errores de truncado en la base de datos
-            $nombreProducto = mb_substr($nombreProducto, 0, 80);
+            if (!$esMaterialConfirmado) {
+                Log::warning("SKU {$skuActual} omitido de tabla productos en orden {$expediente->Orden}: sin clasificación física.");
+                continue;
+            }
+
+            // FILTRO 3: Crear producto físico con marca_id y presentacione_id válidos (nunca null)
+            $nombreProducto = mb_substr($costoUnidad->Descripcion ?? "Producto SKU $skuActual", 0, 80);
+            $marcaDefault = DB::table('marcas')->where('fkTienda', $fkTienda)->value('id') ?? DB::table('marcas')->value('id') ?? 1;
+            $presentacionDefault = DB::table('presentaciones')->where('fkTienda', $fkTienda)->value('id') ?? DB::table('presentaciones')->value('id') ?? 1;
 
             $producto = Producto::create([
-                'codigo'          => $skuActual,
-                'nombre'          => $nombreProducto,
-                'precio_base'     => $costoUnidad ? ($costoUnidad->CATEGORIACOBRO ?? 0) : 0,
-                'stock'           => 0,
-                'descripcion'     => mb_substr($nombreProducto, 0, 255),
-                'estado'          => 1, // Habilitado por defecto
-                'fkTienda'        => $fkTienda,
-                'perecedero'      => 0,
-                'stock_minimo'    => 0,
-                'marca_id'        => null, // Modificar si posees un ID genérico
-                'presentacione_id'=> null  // Modificar si posees un ID genérico
+                'codigo'           => $skuActual,
+                'nombre'           => $nombreProducto,
+                'precio_base'      => $costoUnidad ? ($costoUnidad->CATEGORIACOBRO ?? 0) : 0,
+                'stock'            => 0,
+                'descripcion'      => mb_substr($nombreProducto, 0, 255),
+                'estado'           => 1,
+                'fkTienda'         => $fkTienda,
+                'perecedero'       => 0,
+                'stock_minimo'     => 0,
+                'marca_id'         => $marcaDefault,
+                'presentacione_id' => $presentacionDefault,
             ]);
         }
+
 
         // Registrar Historial de Salida Negativa (Clase 221)
         // (Ahora siempre entrará aquí porque si no existía, fue creado arriba)
