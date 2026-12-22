@@ -907,22 +907,20 @@ Route::post('/tecnico/sincronizar-cache-pendiente', function (Request $request) 
         return response()->json(['ok' => false, 'message' => 'Sesión expirada'], 401);
     }
 
-    $ordenCompleta = $request->input('orden');
-    $fkExpediente  = $request->input('fkExpediente');
+    $ordenCompleta = trim((string) $request->input('orden'));
+    $fkExpediente  = (int) $request->input('fkExpediente');
     $items         = $request->input('items', []);
-    $tecnologia    = $request->input('tecnologia');
-    $manoObra      = $request->input('mano_obra');
     $fkTienda      = session('user_fkTienda');
 
-    preg_match('/^(\d{8})/', (string) $ordenCompleta, $matches);
-    $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', (string) $ordenCompleta), 0, 8);
-
-    if (empty($orden8)) {
-        return response()->json(['ok' => false], 400);
+    if (empty($fkExpediente)) {
+        return response()->json(['ok' => false, 'message' => 'Expediente inválido'], 400);
     }
 
-    // Si no hay ni materiales ni combos seleccionados, no creamos registros vacíos innecesarios
-    if (empty($items) && empty($tecnologia) && empty($manoObra)) {
+    // Extraemos los 8 dígitos solo como metadato identificador de familia de orden
+    preg_match('/^(\d{8})/', $ordenCompleta, $matches);
+    $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $ordenCompleta), 0, 8);
+
+    if (empty($items)) {
         return response()->json(['ok' => true, 'accion' => 'sin_cambios']);
     }
 
@@ -933,23 +931,23 @@ Route::post('/tecnico/sincronizar-cache-pendiente', function (Request $request) 
         ->orderBy('id', 'desc')
         ->value('CENTRO');
 
+    // Identificación estricta por fkExpediente (sin colisión entre orden y complemento)
     CacheOrdenPendiente::updateOrCreate(
         [
-            'orden_8'  => $orden8,
-            'fkTienda' => $fkTienda,
+            'fkExpediente' => $fkExpediente,
+            'fkTienda'     => $fkTienda,
         ],
         [
-            'fkExpediente' => $fkExpediente,
-            'centro'       => $centro,
-            'fkTecnico'    => Auth::id(),
-            'tecnologia'   => $tecnologia,
-            'mano_obra'    => $manoObra,
-            'items_json'   => is_array($items) ? $items : [],
+            'orden_8'    => $orden8, // Se guarda para identificar que pertenece a la misma orden base
+            'centro'     => $centro,
+            'fkTecnico'  => Auth::id(),
+            'items_json' => is_array($items) ? $items : [],
         ]
     );
 
     return response()->json(['ok' => true, 'accion' => 'sincronizado']);
 })->name('tecnico.sincronizar.cache');
+
 
     Route::post('/plantilla/obtenerplantillas',[tiendaController::class,'obtenerplantillas'])->name('plantilla.plantillas');
     Route::post('/obtener/plantilla', [tiendaController::class, 'obtenerplantillaselect'])->name('plantilla.selectplantilla');

@@ -1838,8 +1838,8 @@ public function obtenerdetalless(Request $request)
         }
 
         $fkTienda     = session('user_fkTienda');
-        $param        = $request->input('parametros');
-        $modo         = $request->input('modo', 'inicial'); // 'inicial', 'movimientos' o 'cache_bd'
+        $param        = (int) $request->input('parametros'); // ID de expedientetecnico
+        $modo         = $request->input('modo', 'inicial');
         $storageVacio = $request->boolean('storage_vacio', false);
 
         $expediente = DB::table('expedientetecnico')->where('id', $param)->first();
@@ -1856,45 +1856,35 @@ public function obtenerdetalless(Request $request)
             $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', $expediente->Orden), 0, 8);
         }
 
-        // =====================================================================
-        // REGLA 1: Si la orden está CERRADA ('C'), SOLO lee movimientomateriales
-        // =====================================================================
+        // REGLA 1: Si la orden está CERRADA ('C'), solo lee movimientomateriales del expediente
         if ($estatusOrden === 'C') {
-            $materiales = $this->consultarMovimientosOficiales($param);
+            $materiales = $this->consultarMovimientosOficiales($expediente->id);
             return response()->json([
                 'items'  => $materiales->toArray(),
                 'fuente' => 'movimientos_cerrada'
             ]);
         }
 
-        // =====================================================================
-        // REGLA 2: Botón manual "Recuperar Materiales del Servidor" ('cache_bd')
-        // =====================================================================
+        // REGLA 2: Botón manual "Recuperar Materiales del Servidor" -> Busca por fkExpediente
         if ($modo === 'cache_bd') {
-            if (!empty($orden8)) {
-                $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
-                    ->where('fkTienda', $tiendaId)
-                    ->first();
+            $cacheBD = CacheOrdenPendiente::where('fkExpediente', $expediente->id)
+                ->where('fkTienda', $tiendaId)
+                ->first();
 
-                if ($cacheBD && !empty($cacheBD->items_json)) {
-                    $cacheBD->touch();
-                    return response()->json([
-                        'items'      => $cacheBD->items_json,
-                        'tecnologia' => $cacheBD->tecnologia ?? '',
-                        'mano_obra'  => $cacheBD->mano_obra ?? '',
-                        'fuente'     => 'cache_bd'
-                    ]);
-                }
+            if ($cacheBD && !empty($cacheBD->items_json)) {
+                $cacheBD->touch();
+                return response()->json([
+                    'items'  => $cacheBD->items_json,
+                    'fuente' => 'cache_bd'
+                ]);
             }
             return response()->json(['items' => [], 'fuente' => 'vacio']);
         }
 
-        // =====================================================================
-        // REGLA 3: Consultar SIEMPRE primero la tabla oficial (movimientomateriales)
-        // =====================================================================
-        $materiales = $this->consultarMovimientosOficiales($param);
+        // REGLA 3: Consultar siempre primero la tabla oficial por fkExpediente
+        $materiales = $this->consultarMovimientosOficiales($expediente->id);
 
-        if ($modo === 'movimientos' && !empty($orden8)) {
+        if ($modo === 'movimientos') {
             if ($materiales->isNotEmpty()) {
                 $centro = DB::table('movimientomateriales')
                     ->where('fkExpediente', $expediente->id)
@@ -1904,16 +1894,16 @@ public function obtenerdetalless(Request $request)
                     ->value('CENTRO');
 
                 CacheOrdenPendiente::updateOrCreate(
-                    ['orden_8' => $orden8, 'fkTienda' => $tiendaId],
+                    ['fkExpediente' => $expediente->id, 'fkTienda' => $tiendaId],
                     [
-                        'fkExpediente' => $expediente->id,
-                        'centro'       => $centro,
-                        'fkTecnico'    => $expediente->fkTecnico ?? Auth::id(),
-                        'items_json'   => $materiales->toArray(),
+                        'orden_8'    => $orden8,
+                        'centro'     => $centro,
+                        'fkTecnico'  => $expediente->fkTecnico ?? Auth::id(),
+                        'items_json' => $materiales->toArray(),
                     ]
                 );
             } else {
-                CacheOrdenPendiente::where('orden_8', $orden8)
+                CacheOrdenPendiente::where('fkExpediente', $expediente->id)
                     ->where('fkTienda', $tiendaId)
                     ->delete();
             }
@@ -1924,7 +1914,6 @@ public function obtenerdetalless(Request $request)
             ]);
         }
 
-        // Si existen registros oficiales en movimientomateriales, se devuelven con prioridad
         if ($materiales->isNotEmpty()) {
             return response()->json([
                 'items'  => $materiales->toArray(),
@@ -1932,22 +1921,17 @@ public function obtenerdetalless(Request $request)
             ]);
         }
 
-        // =====================================================================
-        // REGLA 4: Fallback automático a CacheOrdenPendiente si movimientomateriales
-        // está vacío y el dispositivo no tenía localStorage
-        // =====================================================================
-        if ($storageVacio && !empty($orden8)) {
-            $cacheBD = CacheOrdenPendiente::where('orden_8', $orden8)
+        // REGLA 4: Fallback automático si no hay movimientos oficiales ni localStorage
+        if ($storageVacio) {
+            $cacheBD = CacheOrdenPendiente::where('fkExpediente', $expediente->id)
                 ->where('fkTienda', $tiendaId)
                 ->first();
 
             if ($cacheBD && !empty($cacheBD->items_json)) {
                 $cacheBD->touch();
                 return response()->json([
-                    'items'      => $cacheBD->items_json,
-                    'tecnologia' => $cacheBD->tecnologia ?? '',
-                    'mano_obra'  => $cacheBD->mano_obra ?? '',
-                    'fuente'     => 'cache_bd_auto'
+                    'items'  => $cacheBD->items_json,
+                    'fuente' => 'cache_bd_auto'
                 ]);
             }
         }
@@ -1961,6 +1945,7 @@ public function obtenerdetalless(Request $request)
         return response()->json(['error' => $e->getMessage()], 500);
     }
 }
+
 
 private function consultarMovimientosOficiales($expedienteId)
 {
@@ -3547,9 +3532,10 @@ $orden8 = $matches[1] ?? substr(preg_replace('/\D/', '', (string) $expediente->O
 if (!empty($orden8)) {
     // Si cerró la orden ('S') o si actualizó ('I'), eliminamos la caché pendiente vieja
     // para que la próxima lectura tome los movimientos oficiales recién guardados.
-    CacheOrdenPendiente::where('orden_8', $orden8)
-        ->where('fkTienda', $expediente->fkTienda ?? session('user_fkTienda'))
-        ->delete();
+CacheOrdenPendiente::where('fkExpediente', $expediente->id)
+    ->where('fkTienda', $expediente->fkTienda ?? session('user_fkTienda'))
+    ->delete();
+
 }
 
 }

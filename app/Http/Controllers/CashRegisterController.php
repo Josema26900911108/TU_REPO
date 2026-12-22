@@ -204,6 +204,8 @@ return view('cash_register.index', compact(
         try {
             DB::beginTransaction();
 
+            $fkTienda     = session('user_fkTienda');
+
             $caja = Cash_registers::lockForUpdate()->findOrFail($request->fkCaja);
             $userId = Auth::id();
 
@@ -220,7 +222,7 @@ return view('cash_register.index', compact(
             // 1. Buscar el último turno cerrado de esta misma caja física en la tienda
             $ultimoTurnoCerrado = DB::table('ArqueoCaja')
                 ->where('fkCaja', $caja->id)
-                ->where('fkTienda', $caja->fkTienda)
+                ->where('fkTienda', $fkTienda)
                 ->whereRaw("TRIM(UPPER(Estatus)) = 'C'")
                 ->orderByDesc('idArqueoCaja')
                 ->first();
@@ -246,7 +248,7 @@ return view('cash_register.index', compact(
                 'OG'         => 0,
                 'ChCo'       => 0,
                 'vales'      => 0,
-                'fkTienda'   => $caja->fkTienda,
+                'fkTienda'   => $fkTienda,
                 'fkCaja'     => $caja->id,
                 'user_id'    => $userId,
                 'Estatus'    => 'A',
@@ -273,7 +275,7 @@ return view('cash_register.index', compact(
                 'idArqueoCaja'    => $idArqueo,
                 'idCaja'          => $caja->id,
                 'EstatusArqueo'   => 'A',
-                'fkTienda'        => $caja->fkTienda,
+                'fkTienda'        => $fkTienda,
                 'fkBanco'         => 0,
                 'fkOtro'          => 0,
                 'created_at'      => now(),
@@ -675,7 +677,7 @@ public function cerrarTurno(Request $request, $id)
 
             $arqueo = DB::table('ArqueoCaja')->where('idArqueoCaja', $request->idArqueoCaja)->first();
             $monto  = floatval($request->monto);
-
+            $fkTienda     = session('user_fkTienda');
             // Registrar salida de caja hacia banco en tabla 'caja' usando 'fkBanco'
             DB::table('caja')->insert([
                 'tipo_movimiento' => 'DEPOSITO_BANCO',
