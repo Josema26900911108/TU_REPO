@@ -2680,6 +2680,27 @@ if ($serieEnOtroLado) {
 }
 
 
+// 1. Verificar PRIMERO si la serie ya fue instalada en algún momento en la tienda
+$historialInstalado = DB::table('movimientomateriales as mm')
+    ->leftJoin('expedientetecnico as et', 'et.id', '=', 'mm.fkExpediente')
+    ->leftJoin('tecnico as t', 't.id', '=', 'mm.fkTecnico')
+    ->where('mm.fkTienda', $fkTienda)
+    ->where('mm.serie', $codigoEscaneado)
+    ->whereIn('mm.ESTATUS', ['INSTALADO', 'INSTALADO_CERRADO'])
+    ->orderBy('mm.id', 'desc')
+    ->select('mm.id', 'mm.CENTRO', 'mm.ESTATUS', 'et.Orden as orden_previa', 't.nombre as tecnico_previo')
+    ->first();
+
+if ($historialInstalado) {
+    return response()->json([
+        'status'  => 'otro_centro',
+        'mensaje' => "ALERTA DE AUDITORÍA: La serie {$codigoEscaneado} ya fue instalada anteriormente en la orden "
+            . ($historialInstalado->orden_previa ?? 'N/A')
+            . " (Centro: {$historialInstalado->CENTRO}, Estatus: {$historialInstalado->ESTATUS}). No debe reinstalarse sin liberación."
+    ]);
+}
+
+
         // =================================================================
         // PASO 2: SI NO ES SERIE, BUSCAR COINCIDENCIAS POR SKU EN TU ARBOL
         // =================================================================

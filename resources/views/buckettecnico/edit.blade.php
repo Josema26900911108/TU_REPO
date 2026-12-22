@@ -1998,6 +1998,7 @@ if (idItem !== '' && idItem !== null && idItem !== undefined && nameProducto !==
                     Orden: ordenActual,
                     Tipo_Orden: tipoOrden,
                     SKU_Nuevo: sku.trim(),
+                    Serie_Nueva: nameserie.trim(),
                     Cantidad_Nueva: cantidadNumerica,
                     Items_Memoria: listaSimulada,
                     ItemVirtual: nuevoItemVirtual

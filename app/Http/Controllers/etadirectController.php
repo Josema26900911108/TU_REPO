@@ -1543,6 +1543,27 @@ public function AutomataValidarMamoOrdenTecnico(Request $request)
     ->values()
     ->all();
 
+    $serieNueva = strtoupper(trim((string) $request->input('Serie_Nueva', '')));
+if (!in_array($serieNueva, ['', 'N/A', 'S/N', '-', '0'], true)) {
+    $instaladaPrevia = DB::table('movimientomateriales as mm')
+        ->leftJoin('expedientetecnico as et', 'et.id', '=', 'mm.fkExpediente')
+        ->where('mm.fkTienda', session('user_fkTienda'))
+        ->where('mm.serie', $serieNueva)
+        ->where('et.Orden', '!=', $orden)
+        ->whereIn('mm.ESTATUS', ['INSTALADO', 'INSTALADO_CERRADO'])
+        ->select('mm.CENTRO', 'et.Orden as orden_previa')
+        ->first();
+
+    if ($instaladaPrevia) {
+        return response()->json([
+            'status'   => 'exceso',
+            'mensajes' => [
+                "La serie {$serieNueva} ya figura como INSTALADA en la orden " . ($instaladaPrevia->orden_previa ?? 'N/A') . " (Centro: {$instaladaPrevia->CENTRO})."
+            ]
+        ], 200);
+    }
+}
+
 
     $itemnuevo = $request->input('ItemVirtual');
     
