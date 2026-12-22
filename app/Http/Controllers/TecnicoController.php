@@ -2628,12 +2628,57 @@ public function scanMaterialGlobal(Request $request, $sku)
             ->first();
 
         // Si se encuentra por SERIE, se retorna inmediatamente con bandera de pase directo
-        if ($buscarPorSerie) {
-            return response()->json([
-                'tipo' => 'serie',
-                'data' => $buscarPorSerie
-            ]);
-        }
+// Si se encuentra por SERIE en el técnico actual, pase directo
+if ($buscarPorSerie) {
+    return response()->json([
+        'tipo' => 'serie',
+        'data' => $buscarPorSerie
+    ]);
+}
+
+// =================================================================
+// NUEVO: VERIFICAR SI LA SERIE EXISTE EN OTRO CENTRO / TÉCNICO O YA FUE INSTALADA
+// =================================================================
+$serieEnOtroLado = DB::table('movimientomateriales as mm')
+    ->leftJoin('tecnico as t', 't.id', '=', 'mm.fkTecnico')
+    ->leftJoin('expedientetecnico as et', 'et.id', '=', 'mm.fkExpediente')
+    ->where('mm.fkTienda', $fkTienda)
+    ->where('mm.serie', $codigoEscaneado)
+    ->orderBy('mm.id', 'desc')
+    ->select(
+        'mm.SKU',
+        'mm.CENTRO',
+        'mm.ESTATUS',
+        'mm.Status',
+        'mm.fkTecnico',
+        't.nombre as tecnico_nombre',
+        't.codigo as tecnico_codigo',
+        'et.Orden as orden_instalada'
+    )
+    ->first();
+
+if ($serieEnOtroLado) {
+    // Caso 1: La serie ya fue instalada en una orden
+    if (in_array(strtoupper($serieEnOtroLado->ESTATUS), ['INSTALADO', 'INSTALADO_CERRADO'])) {
+        return response()->json([
+            'status'  => 'otro_centro',
+            'mensaje' => "La serie {$codigoEscaneado} (SKU: {$serieEnOtroLado->SKU}) ya figura como INSTALADA en la orden " . ($serieEnOtroLado->orden_instalada ?? 'N/A') . " (Centro: {$serieEnOtroLado->CENTRO})."
+        ]);
+    }
+
+    // Caso 2: La serie está disponible, pero asignada a otro técnico / centro
+    if ((int) $serieEnOtroLado->fkTecnico !== (int) $idtecnico) {
+        $dueno = $serieEnOtroLado->tecnico_nombre
+            ? "{$serieEnOtroLado->tecnico_nombre} ({$serieEnOtroLado->tecnico_codigo})"
+            : "Centro {$serieEnOtroLado->CENTRO}";
+
+        return response()->json([
+            'status'  => 'otro_centro',
+            'mensaje' => "Este equipo (Serie: {$codigoEscaneado} | SKU: {$serieEnOtroLado->SKU}) pertenece actualmente a {$dueno} (Centro: {$serieEnOtroLado->CENTRO}). Debe solicitarse su traslado antes de utilizarlo."
+        ]);
+    }
+}
+
 
         // =================================================================
         // PASO 2: SI NO ES SERIE, BUSCAR COINCIDENCIAS POR SKU EN TU ARBOL

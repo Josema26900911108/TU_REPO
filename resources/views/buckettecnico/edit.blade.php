@@ -2110,6 +2110,15 @@ function agregarProductoScanner(sku) {
                 });
                 return;
             }
+            if (response && response.status === 'otro_centro') {
+                Swal.fire({
+                    icon: 'warning',
+                    title: 'Equipo asignado a otro Centro / Técnico',
+                    text: response.mensaje,
+                    confirmButtonText: 'Entendido'
+                });
+                return;
+            }
 
             let serieAValidar = '';
             if (response.tipo === 'serie' && response.data && response.data.serie) {
