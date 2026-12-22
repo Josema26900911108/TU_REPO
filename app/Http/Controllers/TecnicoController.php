@@ -3575,8 +3575,9 @@ public function operartrabajo(Request $request, Tecnico $tecnico, Expedientetecn
                     }
 
                     $nombreProducto      = mb_substr($costoUnidad->Descripcion ?? "Producto SKU $skuActual", 0, 80);
-                    $marcaDefault        = DB::table('marcas')->where('fkTienda', $fkTienda)->value('id') ?? DB::table('marcas')->value('id') ?? 1;
-                    $presentacionDefault = DB::table('presentaciones')->where('fkTienda', $fkTienda)->value('id') ?? DB::table('presentaciones')->value('id') ?? 1;
+                    $marcaDefault        = DB::table('marcas')->value('id') ?? 1;
+                    $presentacionDefault = DB::table('presentaciones')->value('id') ?? 1;
+
 
                     $producto = Producto::create([
                         'codigo'           => $skuActual,
