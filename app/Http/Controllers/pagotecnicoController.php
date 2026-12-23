@@ -22,18 +22,26 @@ use App\Models\Pagotecnico;
 use App\Models\Expedientetecnico;
 use App\Models\Expedientefotograficotecnico;
 use Illuminate\Support\Facades\Storage;
+use App\Models\Liquidaciontecnico;
+use Barryvdh\DomPDF\Facade\Pdf;
+use PhpOffice\PhpSpreadsheet\IOFactory;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use PhpOffice\PhpSpreadsheet\Worksheet\Drawing;
+use PhpOffice\PhpSpreadsheet\Style\Alignment;
+use PhpOffice\PhpSpreadsheet\Style\Border;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
+use Carbon\Carbon;
 use ZipArchive;
 
 class pagotecnicoController  extends Controller
 {
     public function __construct()
     {
-        // Aplicar middleware de permisos
-        $this->middleware('permission:ver-pagotecnico', ['only' => ['index']]);
-        $this->middleware('permission:crear-pagotecnico', ['only' => ['create', 'store', 'exist']]);
-        $this->middleware('permission:editar-pagotecnico', ['only' => ['edit', 'update']]);
-        $this->middleware('permission:eliminar-pagotecnico', ['only' => ['destroy']]);
-
+        $this->middleware('permission:operar-liquidacion', ['only' => ['procesarExcelLiquidacion', 'descargarFormatoLiquidacion']]);
+        $this->middleware('permission:firmar-liquidacion', ['only' => ['misPagosTecnico', 'aceptarPagoTecnico']]);
+        $this->middleware('permission:contabilizar-liquidacion', ['only' => ['contabilizarYGenerarPago']]);
+        $this->middleware('permission:ver-liquidacion|firmar-liquidacion', ['only' => ['imprimirPdfPago']]);
     }
 
            public function generarExpedientePdf(Request $request)
@@ -285,14 +293,63 @@ public function index(Request $request)
         ->orderBy('nombre', 'asc')
         ->get();
   
-    // 8. Retornar todas las variables calculadas a la vista
+    // Cargar liquidaciones generadas y comprobantes contables disponibles para el módulo de pago
+    $liquidaciones = DB::table('liquidacion_tecnicos as lt')
+        ->join('tecnico as t', 't.id', '=', 'lt.fkTecnico')
+        ->leftJoin('users as u', 'u.id', '=', 't.fkuser')
+        ->leftJoin('Folio as f', 'f.idFolio', '=', 'lt.fkFolio')
+        ->where('lt.fkTienda', $tiendaId)
+        ->select(
+            'lt.*',
+            't.nombre as tecnico_nombre',
+            't.codigo as tecnico_codigo',
+            'u.logo as foto_user',
+            'f.cabecera as folio_cabecera'
+        )
+        ->orderBy('lt.id', 'desc')
+        ->get();
+
+    // Comprobantes de Pago a Técnicos (ClaveVista = 'PT' o tipo_comprobante relacionado)
+    $comprobantes = DB::table('comprobantes')
+        ->where('fkTienda', $tiendaId)
+        ->where('estado', 1)
+        ->where(function ($q) {
+            $q->where('ClaveVista', 'PT')
+              ->orWhere('tipo_comprobante', 'LIKE', '%Técnico%')
+              ->orWhere('tipo_comprobante', 'LIKE', '%Tecnico%');
+        })
+        ->get();
+
+    // Si aún no hay con ClaveVista PT, cargamos todos los activos de la tienda
+    if ($comprobantes->isEmpty()) {
+        $comprobantes = DB::table('comprobantes')
+            ->where('fkTienda', $tiendaId)
+            ->where('estado', 1)
+            ->get();
+    }
+
+    $cuentasContables = DB::table('cuentas_contables')
+        ->where('fkTienda', $tiendaId)
+        ->orderBy('id')
+        ->get();
+
+    $turnoActivo = DB::table('ArqueoCaja')
+        ->where('fkTienda', $tiendaId)
+        ->where('Estatus', 'A')
+        ->orderBy('idArqueoCaja', 'desc')
+        ->first();
+
     return view('pagotecnicos.index', compact(
         'pagostecnico', 
         'totalBalance', 
         'balanceC', 
         'balanceS', 
         'balanceB', 
-        'tecnicos'
+        'tecnicos',
+        'liquidaciones',
+        'comprobantes',
+        'cuentasContables',
+        'turnoActivo'
     ));
 }
 
@@ -723,7 +780,7 @@ public function generarMemoriaFotografica(Request $request)
                 $sheet->getStyle($colLetra . $filaOrdenTexto)->getFont()->setBold(true);
                 
                 $sheet->setCellValue($colSiguiente . $filaOrdenTexto, $fotoItem->Orden);
-                $sheet->getStyle($colSiguiente . $filaOrdenTexto)->getFont()->setFontFamily('Courier New');
+                $sheet->getStyle($colSiguiente . $filaOrdenTexto)->getFont()->setName('Courier New');
                 $sheet->getStyle("{$colLetra}{$filaOrdenTexto}:{$colSiguiente}{$filaOrdenTexto}")
                       ->getBorders()->getAllBorders()->setBorderStyle(Border::BORDER_THIN);
 
@@ -1216,7 +1273,7 @@ public function importarPagosTecnico(Request $request)
             // Validar consistencia estructural de columnas
             if (count($encabezado) !== count($lineaLimpia)) {
                 // Registra la fila en storage/logs/laravel.log para auditoría si llega a fallar
-                \Log::warning("Fila omitida por discrepancia de columnas. Cabecera: " . count($encabezado) . " | Fila: " . count($lineaLimpia), [
+                Log::warning("Fila omitida por discrepancia de columnas. Cabecera: " . count($encabezado) . " | Fila: " . count($lineaLimpia), [
                     'fila_datos' => $lineaLimpia
                 ]);
                 $omitidos++;
@@ -1684,4 +1741,648 @@ public function modificarPagosTecnicoMasivo(Request $request)
             return redirect()->back()->with('error', 'Error al cambiar el estado del cliente.');
         }
     }
+
+        /**
+     * PASO 1: Procesar archivo CSV exportado desde exportarExcel() para generar liquidaciones
+     * - Ignora registros en Estatus B o C
+     * - Procesa únicamente Estatus S (identificando Naturaleza H o D)
+     * - Agrupa por técnico, crea liquidación 'PE' y cambia pagotecnico.Status a 'C' (contador S queda en 0)
+     */
+        public function procesarExcelLiquidacion(Request $request)
+    {
+        if (!Auth::check()) {
+            return response()->json(['status' => 'error', 'message' => 'Sesión expirada.'], 401);
+        }
+
+        $request->validate([
+            'archivo_liquidacion' => 'required|file|mimes:csv,txt,xlsx,xls',
+            'observaciones'       => 'nullable|string|max:500',
+        ]);
+
+        try {
+            DB::beginTransaction();
+
+            $fkTienda  = session('user_fkTienda');
+            $fkUsuario = Auth::id();
+            $ahora     = now();
+            $archivo   = $request->file('archivo_liquidacion');
+            $path      = $archivo->getRealPath();
+            $ext       = strtolower($archivo->getClientOriginalExtension());
+
+            $filasLeidas = [];
+
+            if (in_array($ext, ['xlsx', 'xls'], true)) {
+                $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($path);
+                $hoja        = $spreadsheet->getActiveSheet();
+                $maxFila     = $hoja->getHighestRow();
+
+                for ($r = 2; $r <= $maxFila; $r++) {
+                    $filasLeidas[] = [
+                        $hoja->getCell('A' . $r)->getCalculatedValue(),
+                        $hoja->getCell('B' . $r)->getCalculatedValue(),
+                        $hoja->getCell('C' . $r)->getCalculatedValue(),
+                        $hoja->getCell('D' . $r)->getCalculatedValue(),
+                        $hoja->getCell('E' . $r)->getCalculatedValue(),
+                        $hoja->getCell('F' . $r)->getCalculatedValue(),
+                        $hoja->getCell('G' . $r)->getCalculatedValue(),
+                        $hoja->getCell('H' . $r)->getCalculatedValue(),
+                        $hoja->getCell('I' . $r)->getCalculatedValue(),
+                        $hoja->getCell('J' . $r)->getCalculatedValue(),
+                    ];
+                }
+            } else {
+                $handle = fopen($path, 'r');
+                if (!$handle) {
+                    throw new \Exception("No se pudo leer el archivo cargado.");
+                }
+                $primeraLinea = fgets($handle);
+                $delimitador  = (substr_count((string) $primeraLinea, ';') > substr_count((string) $primeraLinea, ',')) ? ';' : ',';
+                rewind($handle);
+                fgetcsv($handle, 0, $delimitador); // Saltar encabezado
+
+                while (($fila = fgetcsv($handle, 0, $delimitador)) !== false) {
+                    $filasLeidas[] = $fila;
+                }
+                fclose($handle);
+            }
+
+            $idsValidosExcel    = [];
+            $datosExcelPorId    = [];
+            $ignoradosPorEstado = 0;
+
+            foreach ($filasLeidas as $fila) {
+                if (!is_array($fila) || count($fila) < 8) {
+                    continue;
+                }
+
+                $idPagoRaw = trim((string) preg_replace('/[\x00-\x1F\x80-\xFF]/', '', (string) ($fila[0] ?? '')));
+                if (!ctype_digit($idPagoRaw)) {
+                    continue;
+                }
+
+                $idPago     = (int) $idPagoRaw;
+                $naturaleza = strtoupper(trim((string) ($fila[6] ?? 'H')));
+                $estatusCsv = strtoupper(trim((string) ($fila[7] ?? '')));
+
+                // Ignorar registros que vengan en Estatus B o C
+                if ($estatusCsv !== 'S') {
+                    $ignoradosPorEstado++;
+                    continue;
+                }
+
+                $idsValidosExcel[] = $idPago;
+                $datosExcelPorId[$idPago] = [
+                    'naturaleza' => in_array($naturaleza, ['H', 'D'], true) ? $naturaleza : 'H',
+                    'tienda_csv' => (int) ($fila[8] ?? 0),
+                ];
+            }
+
+            if (empty($idsValidosExcel)) {
+                throw new \Exception("No se encontraron registros con Estatus 'S' en el archivo (Ignorados B/C: {$ignoradosPorEstado}).");
+            }
+
+            // Consultar en BD por ID y Status = 'S' (filtrando por tienda de sesión solo si está definida)
+            $queryBD = DB::table('pagotecnico')
+                ->whereIn('id', $idsValidosExcel)
+                ->where('Status', 'S')
+                ->whereNull('fkLiquidacion');
+
+            if (!empty($fkTienda)) {
+                $queryBD->where('fkTienda', $fkTienda);
+            }
+
+            $registrosBD = $queryBD->lockForUpdate()->get();
+
+            if ($registrosBD->isEmpty()) {
+                $tiendaArchivo = collect($datosExcelPorId)->pluck('tienda_csv')->filter()->first();
+                throw new \Exception("No hay registros pendientes ('S') disponibles para la tienda activa (#{$fkTienda}). El archivo contiene registros de la tienda #{$tiendaArchivo} o ya fueron liquidados.");
+            }
+
+
+            if (empty($idsValidosExcel)) {
+                throw new \Exception("No se encontraron registros con Estatus 'S' para procesar (Ignorados B/C: {$ignoradosPorEstado}).");
+            }
+
+            $registrosBD = DB::table('pagotecnico')
+                ->whereIn('id', $idsValidosExcel)
+                ->where('fkTienda', $fkTienda)
+                ->where('Status', 'S')
+                ->whereNull('fkLiquidacion')
+                ->lockForUpdate()
+                ->get();
+
+            if ($registrosBD->isEmpty()) {
+                throw new \Exception("Los registros en estatus 'S' del archivo ya fueron liquidados previamente.");
+            }
+
+            $porTecnico = $registrosBD->groupBy('fkTecnico');
+            $liquidacionesCreadas = [];
+            $correlativoBase = Liquidaciontecnico::where('fkTienda', $fkTienda)->count();
+
+            foreach ($porTecnico as $fkTecnico => $itemsTecnico) {
+                $totalHaberes    = 0;
+                $totalDescuentos = 0;
+
+                foreach ($itemsTecnico as $item) {
+                    $nat   = $datosExcelPorId[$item->id]['naturaleza'] ?? strtoupper(trim((string) $item->Naturaleza));
+                    $monto = floatval($item->COSTOPAGO);
+
+                    if ($nat === 'D') {
+                        $totalDescuentos += $monto;
+                    } else {
+                        $totalHaberes += $monto;
+                    }
+
+                    if ($nat !== strtoupper(trim((string) $item->Naturaleza))) {
+                        DB::table('pagotecnico')->where('id', $item->id)->update(['Naturaleza' => $nat]);
+                    }
+                }
+
+                $totalNeto = round($totalHaberes - $totalDescuentos, 2);
+                $correlativoBase++;
+                $codigoLiq = 'LIQ-' . $ahora->format('Ym') . '-' . str_pad($correlativoBase, 4, '0', STR_PAD_LEFT);
+
+                $liquidacion = Liquidaciontecnico::create([
+                    'codigo_liquidacion' => $codigoLiq,
+                    'fkTienda'           => $fkTienda,
+                    'fkTecnico'          => (int) $fkTecnico,
+                    'fkUsuarioGenera'    => $fkUsuario,
+                    'total_haberes'      => $totalHaberes,
+                    'total_descuentos'   => $totalDescuentos,
+                    'total_neto'         => $totalNeto,
+                    'estatus'            => 'PE',
+                    'observaciones'      => $request->input('observaciones'),
+                ]);
+
+                DB::table('pagotecnico')
+                    ->whereIn('id', $itemsTecnico->pluck('id'))
+                    ->update([
+                        'fkLiquidacion' => $liquidacion->id,
+                        'Status'        => 'C',
+                        'updated_at'    => $ahora,
+                    ]);
+
+                $liquidacionesCreadas[] = $codigoLiq;
+            }
+
+            DB::commit();
+
+            return response()->json([
+                'status'  => 'success',
+                'message' => 'Liquidaciones generadas: ' . implode(', ', $liquidacionesCreadas) . " (Omitidos B/C: {$ignoradosPorEstado}).",
+            ]);
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * PASO 2: Vista del Técnico para revisar sus liquidaciones y aceptarlas con su firma digitalizada
+     */
+    public function misPagosTecnico()
+    {
+        if (!Auth::check()) {
+            return redirect()->route('login');
+        }
+
+        $tecnico = DB::table('tecnico')->where('fkuser', Auth::id())->first();
+        if (!$tecnico) {
+            abort(403, 'Su usuario no está asociado a un perfil de técnico.');
+        }
+
+        $liquidaciones = DB::table('liquidacion_tecnicos as lt')
+            ->leftJoin('Folio as f', 'f.idFolio', '=', 'lt.fkFolio')
+            ->where('lt.fkTecnico', $tecnico->id)
+            ->select('lt.*', 'f.cabecera as folio_cabecera')
+            ->orderBy('lt.id', 'desc')
+            ->get();
+
+        // Contador pendiente actual (solo Status = 'S'; al liquidarse pasa a 'C' y queda en 0)
+        $contadorPendiente = DB::table('pagotecnico')
+            ->where('fkTecnico', $tecnico->id)
+            ->where('Status', 'S')
+            ->whereNull('fkLiquidacion')
+            ->selectRaw("COALESCE(SUM(CASE WHEN Naturaleza = 'H' THEN COSTOPAGO ELSE -COSTOPAGO END), 0) as total")
+            ->value('total');
+
+        return view('pagotecnicos.mis_pagos', compact('tecnico', 'liquidaciones', 'contadorPendiente'));
+    }
+
+    /**
+     * PASO 2B: El técnico acepta su liquidación y estampa su firma digitalizada (pasa a 'AP')
+     */
+    public function aceptarPagoTecnico(Request $request, $id)
+    {
+        if (!Auth::check()) {
+            return response()->json(['status' => 'error', 'message' => 'Sesión expirada.'], 401);
+        }
+
+        try {
+            DB::beginTransaction();
+
+            $user    = Auth::user();
+            $tecnico = DB::table('tecnico')->where('fkuser', $user->id)->first();
+
+            if (!$tecnico) {
+                throw new \Exception("No tienes un perfil de técnico vinculado.");
+            }
+
+            if (empty($user->firma)) {
+                throw new \Exception("Tu usuario aún no tiene firma digitalizada registrada.");
+            }
+
+            $liquidacion = LiquidacionTecnico::where('id', $id)
+                ->where('fkTecnico', $tecnico->id)
+                ->where('estatus', 'PE')
+                ->lockForUpdate()
+                ->first();
+
+            if (!$liquidacion) {
+                throw new \Exception("La liquidación ya fue aceptada o no está disponible.");
+            }
+
+            $liquidacion->update([
+                'estatus'                => 'AP', // Aceptada por técnico, lista para contabilizar
+                'fecha_aceptacion'       => now(),
+                'firma_tecnico_snapshot' => $user->firma,
+                'ip_aceptacion'          => $request->ip(),
+            ]);
+
+            DB::commit();
+
+            return response()->json([
+                'status'  => 'success',
+                'message' => 'Pago aceptado y firmado digitalmente correctamente.',
+            ]);
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * PASO 3: Administración contabiliza en Folio/DetalleFolio, pasa a Pagado ('P') y habilita PDF
+     */
+    public function contabilizarYGenerarPago(Request $request, $id)
+    {
+        if (!Auth::check()) {
+            return response()->json(['status' => 'error', 'message' => 'Sesión expirada.'], 401);
+        }
+
+        try {
+            DB::beginTransaction();
+
+            $fkTienda      = session('user_fkTienda');
+            $fkUsuario     = Auth::id();
+            $tipoFolio     = strtoupper(trim((string) $request->input('TipoFolio', 'A')));
+            $fkComprobante = $tipoFolio !== 'F' ? (int) $request->input('comprobante_id') : null;
+            $cuentas       = $request->input('arrayidcuenta', []);
+            $montos        = $request->input('arraymonto', []);
+            $lados         = $request->input('arraytipomovimiento', []);
+            $arqueos       = $request->input('arraytipo_arqueo', []);
+            $idArqueoCaja  = $request->input('idArqueoCaja');
+            $ahora         = now();
+
+            if (empty($cuentas) || count($cuentas) < 2) {
+                throw new \Exception("Debe configurar al menos dos líneas contables (Debe y Haber).");
+            }
+
+            // Validar Partida Doble en servidor
+            $totalDebe  = 0;
+            $totalHaber = 0;
+            foreach ($cuentas as $idx => $cta) {
+                $m = round(floatval($montos[$idx] ?? 0), 2);
+                $l = strtoupper(trim((string) ($lados[$idx] ?? '')));
+                if ($m <= 0) {
+                    continue;
+                }
+                if ($l === 'D') $totalDebe += $m;
+                if ($l === 'H') $totalHaber += $m;
+            }
+
+            if (round($totalDebe, 2) <= 0 || round($totalDebe, 2) !== round($totalHaber, 2)) {
+                throw new \Exception("Asiento descuadrado: Debe (Q {$totalDebe}) debe ser igual a Haber (Q {$totalHaber}).");
+            }
+
+            $liquidacion = LiquidacionTecnico::where('id', $id)
+                ->where('fkTienda', $fkTienda)
+                ->where('estatus', 'AP')
+                ->lockForUpdate()
+                ->first();
+
+            if (!$liquidacion) {
+                throw new \Exception("La liquidación debe estar Aceptada por el técnico ('AP') antes de contabilizarse.");
+            }
+
+            $tecnico     = DB::table('tecnico')->where('id', $liquidacion->fkTecnico)->first();
+            $comprobante = $fkComprobante ? DB::table('comprobantes')->where('id', $fkComprobante)->first() : null;
+            $obsExtra    = !empty($liquidacion->observaciones) ? " ({$liquidacion->observaciones})" : '';
+
+            // 1. Crear cabecera contable en Folio
+            $idFolio = DB::table('Folio')->insertGetId([
+                'cabecera'             => ($comprobante->tipo_comprobante ?? 'FOLIO LIBRE PAGO TEC') . ' | ' . $liquidacion->codigo_liquidacion,
+                'descripcion'          => "Pago liquidación técnico {$tecnico->nombre} ({$tecnico->codigo}) - {$liquidacion->codigo_liquidacion}{$obsExtra}",
+                'EstatusContable'      => 'C',
+                'TipoFolio'            => $tipoFolio,
+                'FechaContabilizacion' => $ahora,
+                'fkComprobante'        => $fkComprobante,
+                'idOrigen'             => $liquidacion->id,
+                'TipoMovimiento'       => 'PGT',
+                'fkTienda'             => $fkTienda,
+                'fkUsuario'            => $fkUsuario,
+                'created_at'           => $ahora,
+                'updated_at'           => $ahora,
+            ]);
+
+            // 2. Insertar detalle en DetalleFolio y sumar a ArqueoCaja (OG) si salió de caja
+            $totalSalidaCajaOG = 0;
+
+            foreach ($cuentas as $idx => $idCuenta) {
+                $montoLinea = round(floatval($montos[$idx] ?? 0), 2);
+                $ladoLinea  = strtoupper(trim((string) ($lados[$idx] ?? 'D')));
+                $arqLinea   = strtoupper(trim((string) ($arqueos[$idx] ?? 'NO_APLICA')));
+
+                if (empty($idCuenta) || $montoLinea <= 0) {
+                    continue;
+                }
+
+                DB::table('DetalleFolio')->insert([
+                    'Monto'             => $montoLinea,
+                    'Naturaleza'        => $ladoLinea,
+                    'tipo_arqueo'       => $arqLinea,
+                    'fkCuenetaContable' => (int) $idCuenta,
+                    'fkFolio'           => $idFolio,
+                    'fkTienda'          => $fkTienda,
+                    'fkUsuario'         => $fkUsuario,
+                    'created_at'        => $ahora,
+                    'updated_at'        => $ahora,
+                ]);
+
+                if ($arqLinea === 'OG' && $ladoLinea === 'H') {
+                    $totalSalidaCajaOG += $montoLinea;
+                }
+            }
+
+            // Si hubo salida de efectivo de caja (OG), descontar del turno activo
+            if ($totalSalidaCajaOG > 0) {
+                if (empty($idArqueoCaja)) {
+                    throw new \Exception("El comprobante afecta Arqueo de Caja (OG), pero no hay un turno de caja abierto seleccionado.");
+                }
+
+                $turno = DB::table('ArqueoCaja')
+                    ->where('idArqueoCaja', $idArqueoCaja)
+                    ->where('Estatus', 'A')
+                    ->lockForUpdate()
+                    ->first();
+
+                if (!$turno) {
+                    throw new \Exception("El turno de caja seleccionado ya no está abierto.");
+                }
+
+                DB::table('ArqueoCaja')
+                    ->where('idArqueoCaja', $turno->idArqueoCaja)
+                    ->update([
+                        'OG'         => ($turno->OG ?? 0) + $totalSalidaCajaOG,
+                        'updated_at' => $ahora,
+                    ]);
+            }
+
+            // 3. Actualizar liquidación a 'PG' (Pagada y Contabilizada)
+            $liquidacion->update([
+                'fkFolio' => $idFolio,
+                'estatus' => 'PG',
+            ]);
+
+            // 4. Pasar pagotecnico a estatus Contabilizado/Pagado ('C')
+            DB::table('pagotecnico')
+                ->where('fkLiquidacion', $liquidacion->id)
+                ->update([
+                    'Status'     => 'C',
+                    'updated_at' => $ahora,
+                ]);
+
+            // 5. Pasar las órdenes trabajadas en expedientetecnico a estatus Contabilizado ('C')
+            $ordenesPagadas = DB::table('pagotecnico')
+                ->where('fkLiquidacion', $liquidacion->id)
+                ->whereNotNull('Orden')
+                ->pluck('Orden')
+                ->unique();
+
+            if ($ordenesPagadas->isNotEmpty()) {
+                DB::table('expedientetecnico')
+                    ->where('fkTienda', $fkTienda)
+                    ->whereIn('Orden', $ordenesPagadas)
+                    ->update([
+                        'ESTATUS'    => 'C',
+                        'updated_at' => $ahora,
+                    ]);
+            }
+
+
+            DB::commit();
+
+            return response()->json([
+                'status'  => 'success',
+                'message' => "Pago contabilizado exitosamente (Folio #{$idFolio}).",
+                'pdf_url' => route('pagotecnico.pdf', ['id' => $liquidacion->id]),
+            ]);
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * PASO 4: Imprimir PDF Membretado (Tienda + Foto Técnico + Firma Digital + Detalle H/D + Póliza Folio)
+     */
+    public function imprimirPdfPago($id)
+    {
+        $liquidacion = DB::table('liquidacion_tecnicos as lt')
+            ->join('tecnico as t', 't.id', '=', 'lt.fkTecnico')
+            ->leftJoin('personas as p', 'p.id', '=', 't.fkpersona')
+            ->leftJoin('users as u', 'u.id', '=', 't.fkuser')
+            ->leftJoin('Folio as f', 'f.idFolio', '=', 'lt.fkFolio')
+            ->where('lt.id', $id)
+            ->select(
+                'lt.*',
+                't.nombre as tecnico_nombre',
+                't.codigo as tecnico_codigo',
+                't.especialidad as tecnico_especialidad',
+                't.logo as tecnico_tabla_logo',
+                'p.numero_documento as tecnico_dpi',
+                'p.telefono as tecnico_telefono',
+                'p.direccion as tecnico_direccion',
+                'u.logo as tecnico_foto_blob',
+                'u.firma as tecnico_firma_actual',
+                'f.cabecera as folio_cabecera'
+            )
+            ->first();
+
+        if (!$liquidacion) {
+            abort(404, 'Liquidación no encontrada.');
+        }
+
+        $tienda = DB::table('tienda')->where('idTienda', $liquidacion->fkTienda)->first();
+
+        // Helper interno para convertir cualquier imagen (BLOB, Base64 o ruta de archivo) a Data URI para DomPDF
+        $normalizarImagen = function ($valor, $mimeDefault = 'image/png') {
+            if (empty($valor)) {
+                return null;
+            }
+            $str = trim((string) $valor);
+
+            // 1. Ya es Data URI (data:image/...)
+            if (str_starts_with($str, 'data:image')) {
+                return $str;
+            }
+
+            // 2. Es ruta de archivo en public/ o storage/
+            if (strlen($str) < 300 && !str_contains($str, "\0")) {
+                $rutasPosibles = [
+                    public_path($str),
+                    public_path('storage/' . ltrim($str, '/')),
+                    storage_path('app/public/' . ltrim($str, '/')),
+                    storage_path('app/' . ltrim($str, '/')),
+                ];
+                foreach ($rutasPosibles as $ruta) {
+                    if (file_exists($ruta) && is_file($ruta)) {
+                        $bin  = file_get_contents($ruta);
+                        $mime = mime_content_type($ruta) ?: $mimeDefault;
+                        return 'data:' . $mime . ';base64,' . base64_encode($bin);
+                    }
+                }
+            }
+
+            // 3. Es cadena Base64 pura sin cabecera
+            if (preg_match('/^[a-zA-Z0-9\/\r\n+]*={0,2}$/', $str) && base64_decode($str, true) !== false) {
+                return 'data:' . $mimeDefault . ';base64,' . $str;
+            }
+
+            // 4. Es binario BLOB puro
+            $finfo = new \finfo(FILEINFO_MIME_TYPE);
+            $mime  = @$finfo->buffer($valor) ?: $mimeDefault;
+            return 'data:' . $mime . ';base64,' . base64_encode($valor);
+        };
+
+        $logoTiendaBase64  = $normalizarImagen($tienda->logo ?? null, 'image/png');
+        $fotoTecnicoBase64 = $normalizarImagen($liquidacion->tecnico_foto_blob ?: $liquidacion->tecnico_tabla_logo, 'image/jpeg');
+
+        $firmaCrudaTecnico = $liquidacion->firma_tecnico_snapshot ?: $liquidacion->tecnico_firma_actual;
+        $firmaTecnico      = $normalizarImagen($firmaCrudaTecnico, 'image/png');
+        $firmaRep          = $normalizarImagen($tienda->firma_representante ?? null, 'image/png');
+
+        $detalles = DB::table('pagotecnico')
+            ->where('fkLiquidacion', $liquidacion->id)
+            ->orderBy('Naturaleza', 'desc')
+            ->orderBy('Orden', 'asc')
+            ->get()
+            ->map(function ($item) {
+                $item->Descripcion = mb_convert_encoding((string) $item->Descripcion, 'UTF-8', 'UTF-8');
+                $item->OBS         = mb_convert_encoding((string) $item->OBS, 'UTF-8', 'UTF-8');
+                return $item;
+            });
+
+        $asientoContable = collect();
+        if (!empty($liquidacion->fkFolio)) {
+            $asientoContable = DB::table('DetalleFolio as df')
+                ->join('cuentas_contables as cc', 'cc.id', '=', 'df.fkCuenetaContable')
+                ->where('df.fkFolio', $liquidacion->fkFolio)
+                ->select('cc.nombre as cuenta', 'df.Naturaleza', 'df.Monto')
+                ->get();
+        }
+
+        $pdf = Pdf::loadView('pagotecnicos.pdf_comprobante', compact(
+            'liquidacion',
+            'tienda',
+            'logoTiendaBase64',
+            'fotoTecnicoBase64',
+            'firmaTecnico',
+            'firmaRep',
+            'detalles',
+            'asientoContable'
+        ))->setPaper('letter', 'portrait');
+
+        return $pdf->stream("Comprobante_Pago_{$liquidacion->codigo_liquidacion}.pdf");
+    }
+
+    /**
+     * Descargar plantilla CSV de ejemplo con el orden exacto de columnas para liquidación
+     */
+        public function descargarFormatoLiquidacion(Request $request)
+    {
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+
+        $tiendaId    = session('user_fkTienda', 6);
+        $lang        = $request->server('HTTP_ACCEPT_LANGUAGE');
+        $delimitador = (strpos((string) $lang, 'es') !== false) ? ';' : ',';
+
+        $headers = [
+            "Content-Type"        => "text/csv; charset=UTF-8",
+            "Content-Disposition" => "attachment; filename=Formato_Liquidacion_Tecnicos.csv",
+            "Pragma"              => "no-cache",
+            "Cache-Control"       => "must-revalidate, post-check=0, pre-check=0",
+            "Expires"             => "0"
+        ];
+
+        $columnas = [
+            'ID Pago',
+            'Orden / Expediente',
+            'SKU',
+            'Descripcion',
+            'Cantidad',
+            'Costo Pago ($)',
+            'Naturaleza',
+            'Estatus',
+            'ID Tienda',
+            'ID Técnico',
+            'Fecha Registro'
+        ];
+
+        $callback = function () use ($columnas, $delimitador, $tiendaId) {
+            $file = fopen('php://output', 'w');
+            fprintf($file, chr(0xEF) . chr(0xBB) . chr(0xBF));
+
+            fputcsv($file, $columnas, $delimitador, '"');
+
+            fputcsv($file, [
+                '3631',
+                '26890487',
+                '34028679',
+                'INS METRO ADICIONAL DE CABLE DROP DE FO',
+                '50',
+                '50.00',
+                'H',
+                'S',
+                $tiendaId,
+                '6',
+                date('d-m-Y H:i:s')
+            ], $delimitador, '"');
+
+            fputcsv($file, [
+                '3632',
+                '26890487',
+                '34028678',
+                'DESCUENTO POR MATERIAL / PENALIZACION',
+                '1',
+                '25.00',
+                'D',
+                'S',
+                $tiendaId,
+                '6',
+                date('d-m-Y H:i:s')
+            ], $delimitador, '"');
+
+            fclose($file);
+        };
+
+        return response()->stream($callback, 200, $headers);
+    }
+
+
 }

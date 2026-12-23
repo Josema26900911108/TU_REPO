@@ -21,6 +21,19 @@ class PermissionSeeder extends Seeder
             'editar-categoria',
             'eliminar-categoria',
 
+            // Presupuesto y Control Financiero
+            'ver-presupuesto',
+            'crear-presupuesto',
+            'editar-presupuesto',
+            'mover-nodo-presupuesto',
+            'asignar-presupuesto',
+            'clonar-rama-presupuesto',
+            'clonar-presupuesto',
+            'trasladar-presupuesto',
+            'exportar-presupuesto',
+            'importar-presupuesto',
+
+
             //foliocontable
             'panel-foliocontable',
             'ver-foliocontable',
@@ -265,6 +278,14 @@ class PermissionSeeder extends Seeder
             'ver-cobrotecnico',
             'ver-pagocobrotecnico',
             'modificar-materialmanoobra',
+
+            //Liquidación Pago Tecnico
+            'ver-liquidacion',
+            'autorizar-liquidacion',
+            'operar-liquidacion',
+            'contabilizar-liquidacion',
+            'firmar-liquidacion',
+            'anular-liquidacion',
 
         ];
 

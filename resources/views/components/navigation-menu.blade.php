@@ -159,33 +159,39 @@
                     </nav>
                 </div>
                 @endcan
-
-                @can('ver-bancos')
-                <a class="nav-link collapsed" href="#" data-bs-toggle="collapse" data-bs-target="#collapseBancos" aria-expanded="false" aria-controls="collapseBancos">
-                    <div class="sb-nav-link-icon"><i class="fa-solid fa-building-columns"></i></div>
-                    Bancos
-                    <div class="sb-sidenav-collapse-arrow"><i class="fas fa-angle-down"></i></div>
+                @can('ver-presupuesto')
+                <a class="nav-link {{ request()->routeIs('presupuesto.index') ? 'active' : '' }}" href="{{ route('presupuesto.index') }}">
+                    <div class="sb-nav-link-icon"><i class="fas fa-sitemap"></i></div>
+                    Presupuesto y Equilibrio
                 </a>
-                <div class="collapse" id="collapseBancos" aria-labelledby="headingBancos" data-bs-parent="#sidenavAccordion">
-                    <nav class="sb-sidenav-menu-nested nav">
-                        @can('ver-bancos')
-                        <a class="nav-link" href="{{ route('bancos.index') }}">
-                            <i class="fa-solid fa-list me-2"></i>Ver Cuentas
-                        </a>
-                        @endcan
-                        @can('crear-bancos')
-                        <a class="nav-link" href="{{ route('bancos.create') }}">
-                            <i class="fa-solid fa-plus me-2"></i>Crear Cuenta
-                        </a>
-                        @endcan
-                        @can('reporte-bancos')
-                        <a class="nav-link" href="{{ route('bancos.reportes') }}">
-                            <i class="fa-solid fa-file-invoice-dollar me-2"></i>Reporte Bancos
-                        </a>
-                        @endcan
-                    </nav>
-                </div>
                 @endcan
+
+                @can('firmar-liquidacion')
+                    @php
+                        $tecnicoLogueado = \Illuminate\Support\Facades\DB::table('tecnico')
+                            ->where('fkuser', auth()->id())
+                            ->first();
+
+                        $pagosPendientesFirma = $tecnicoLogueado
+                            ? \Illuminate\Support\Facades\DB::table('liquidacion_tecnicos')
+                                ->where('fkTecnico', $tecnicoLogueado->id)
+                                ->where('estatus', 'PE')
+                                ->count()
+                            : 0;
+                    @endphp
+
+                    @if($tecnicoLogueado)
+                        <a class="nav-link {{ request()->routeIs('pagotecnico.mios') ? 'active' : '' }}" href="{{ route('pagotecnico.mios') }}">
+                            <div class="sb-nav-link-icon"><i class="fas fa-file-invoice-dollar"></i></div>
+                            Mis Pagos y Firmas
+                            @if($pagosPendientesFirma > 0)
+                                <span class="badge bg-danger ms-2">{{ $pagosPendientesFirma }}</span>
+                            @endif
+                        </a>
+                    @endif
+                @endcan
+
+
                 {{-- Contabilidad y Pólizas --}}
                 @canany(['ver-foliocontable', 'crear-foliocontable', 'ver-comprobante', 'ver-balance'])
                 <a class="nav-link collapsed" href="#" data-bs-toggle="collapse" data-bs-target="#collapseContabilidad" aria-expanded="false" aria-controls="collapseContabilidad">

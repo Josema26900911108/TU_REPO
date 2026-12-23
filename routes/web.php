@@ -27,6 +27,7 @@ use App\Http\Controllers\RutaCicloController;
 use App\Jobs\GenerarDespachoCiclicoDiario;
 use App\Http\Controllers\PilotoDespachoController;
 use App\Http\Controllers\Mb51ImportController;
+use App\Http\Controllers\PresupuestoController;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -128,6 +129,7 @@ Route::resources([
     'legal'=>LegalController::class,
     'conciliacion'=>ConciliacionController::class,
     'bancos'=>BancoController::class,
+    'presupuesto'=>PresupuestoController::class,
 ]);
 // ============================================================================
 // concileacion: modulo para validar que todas las manos de obras sean pagadas de forma correcta validando lo interno y lo externo a pagarse finalmente
@@ -140,6 +142,21 @@ Route::post('/conciliacion/extraccion-masiva', [ConciliacionController::class, '
 Route::get('/conc/descargar-formato', [ConciliacionController::class, 'descargarFormatoCSV'])
     ->name('csv.descargar_formato');
 
+Route::middleware(['auth'])->group(function () {
+    Route::get('/presupuesto', [PresupuestoController::class, 'index'])->name('presupuesto.index');
+    Route::post('/presupuesto/nodo', [PresupuestoController::class, 'storeNodo'])->name('presupuesto.nodo.store');
+    Route::put('/presupuesto/nodo/{id}', [PresupuestoController::class, 'updateNodo'])->name('presupuesto.nodo.update');
+    Route::post('/presupuesto/nodo/{id}/mover', [PresupuestoController::class, 'moverNodo'])->name('presupuesto.nodo.mover');
+    Route::post('/presupuesto/nodo/{id}/clonar-rama', [PresupuestoController::class, 'clonarRama'])->name('presupuesto.nodo.clonar_rama');
+    Route::post('/presupuesto/nodo/{id}/cuentas', [PresupuestoController::class, 'asociarCuentas'])->name('presupuesto.nodo.cuentas');
+    Route::post('/presupuesto/asignacion', [PresupuestoController::class, 'guardarAsignacion'])->name('presupuesto.asignacion.store');
+    Route::post('/presupuesto/traslado', [PresupuestoController::class, 'trasladarPresupuesto'])->name('presupuesto.traslado');
+    Route::post('/presupuesto/clonar-periodo', [PresupuestoController::class, 'clonarPeriodo'])->name('presupuesto.clonar_periodo');
+    Route::get('/presupuesto/exportar', [PresupuestoController::class, 'exportarEstructura'])->name('presupuesto.exportar');
+    Route::post('/presupuesto/importar', [PresupuestoController::class, 'importarEstructura'])->name('presupuesto.importar');    
+    Route::get('/descarga-formato-presupuesto', [App\Http\Controllers\PresupuestoController::class, 'descargarFormatoEstructura'])->name('presupuesto.formato');
+
+});
 
 
 Route::get('/privacidad', [LegalController::class, 'privacidad'])->name('legal.privacidad');
@@ -598,7 +615,7 @@ Route::post('/abrmover/move', [AbrmanoobraController::class, 'moveNode'])->name(
 Route::get('/tree', [TreematerialescategoriaController::class, 'fetch2'])->name('fetchtree');
 Route::post('/treerelacion', [TreematerialescategoriaController::class, 'fetchrelacion'])->name('treerelacion');
 
-Route::get('/exportar-eta-excel', [App\Http\Controllers\etadirectController::class, 'exportarExcel'])
+Route::get('/exportar-eta-excel', [etadirectController::class, 'exportarExcel'])
     ->name('exportar.eta.excel');
 
 
@@ -650,6 +667,19 @@ Route::get('/descarga-directa-formato-modificar', [PagotecnicoController::class,
 
 Route::get('/pagotecnico.Exportar', [PagotecnicoController::class, 'exportarExcel'])->name('pagotecnico.exportar');
 
+// ============================================================================
+// RUTAS DE LIQUIDACIÓN Y PAGO A TÉCNICOS (DEBEN IR ANTES DE Route::resources)
+// ============================================================================
+Route::middleware(['auth'])->group(function () {
+    Route::get('/descarga-formato-liquidacion-tecnico', [pagotecnicoController::class, 'descargarFormatoLiquidacion'])->name('pagotecnico.formato.liquidacion');
+    Route::post('/procesar-liquidacion-tecnico-excel', [pagotecnicoController::class, 'procesarExcelLiquidacion'])->name('pagotecnico.procesar.excel');
+    Route::post('/contabilizar-liquidacion-tecnico/{id}', [pagotecnicoController::class, 'contabilizarYGenerarPago'])->name('pagotecnico.contabilizar');
+    Route::get('/comprobante-liquidacion-tecnico-pdf/{id}', [pagotecnicoController::class, 'imprimirPdfPago'])->name('pagotecnico.pdf');
+    Route::get('/mis-pagos-tecnico', [pagotecnicoController::class, 'misPagosTecnico'])->name('pagotecnico.mios');
+    Route::post('/mis-pagos-tecnico/aceptar/{id}', [pagotecnicoController::class, 'aceptarPagoTecnico'])->name('pagotecnico.aceptar');
+});
+
+
 Route::post('/extraccion-masiva', [TecnicoController::class, 'extraccionMasiva'])
     ->name('pagotecnico.extraccion-masiva');
 Route::get('/tecnicos', [TecnicoController::class, 'index'])->name('tecnico.index');
@@ -672,7 +702,7 @@ Route::post('/movimientomateriales/importar',[movimientomaterialesController::cl
 Route::get('/movimientomateriales-formatoEta',[movimientomaterialesController::class,'descargarFormeta'])->name('movimientomateriales.formeta');
 Route::post('/movimientomateriales-AutomataValidarMamo',[movimientomaterialesController::class,'AutomataValidarMamo'])->name('movimientomateriales.AutomataValidarMamo');
 Route::post('/movimientomateriales-AutomataValidarMamoOrden',[movimientomaterialesController::class,'AutomataValidarMamoOrden'])->name('movimientomateriales.AutomataValidarMamoOrden');
-Route::get('/exportar-movimientomateriales-excel', [App\Http\Controllers\movimientomaterialesController::class, 'exportarExcelMovimientos'])
+Route::get('/exportar-movimientomateriales-excel', [movimientomaterialesController::class, 'exportarExcelMovimientos'])
     ->name('exportar.movimientomateriales.excel');
 Route::get('/movimientomaterialesTtabla', [movimientomaterialesController::class, 'fetchrelacionmovimientosmat'])->name('fetchrelacionmovimientomateriales');
 // Reportes de Kardex de Inventario

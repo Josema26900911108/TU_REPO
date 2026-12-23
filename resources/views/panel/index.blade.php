@@ -3,7 +3,8 @@
 @section('title','Panel')
 
 @push('css')
-<link href="https://jsdelivr.net" rel="stylesheet" />
+
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
 <script src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/js/bootstrap-select.min.js"></script>
 <style>
     .dashboard-card {
@@ -24,6 +25,19 @@
         margin-top: 10px;
         margin-bottom: 18px;
     }
+    <style>
+    .tree-row { transition: background-color 0.15s ease; }
+    .tree-row:hover { background-color: #f8fafc !important; }
+    .tree-parent { background-color: #f1f5f9; font-weight: 600; }
+    .tree-toggle { cursor: pointer; width: 22px; display: inline-block; text-align: center; color: #475569; }
+    .badge-nat-INGRESO { background-color: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .badge-nat-COSTO_VARIABLE { background-color: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+    .badge-nat-GASTO_FIJO { background-color: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .badge-nat-INVERSION { background-color: #e0e7ff; color: #3730a3; border: 1px solid #a5b4fc; }
+    .progress-thin { height: 6px; border-radius: 4px; }
+    .kpi-card { border-radius: 12px; transition: transform 0.15s ease; }
+    .kpi-card:hover { transform: translateY(-2px); }
+</style>
 </style>
 @endpush
 
@@ -1059,7 +1073,7 @@
 
 @push('js')
 <script src="https://cloudflare.com" crossorigin="anonymous"></script>
-<script src="https://jsdelivr.net" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/js/bootstrap-select.min.js"></script>
 <script src="{{ asset('js/datatables-simple-demo.js') }}"></script>
 <script>
     function actualizarHora() {
