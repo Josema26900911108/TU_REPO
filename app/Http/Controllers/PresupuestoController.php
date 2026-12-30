@@ -937,6 +937,9 @@ public function __construct()
     /**
      * 12. Importar Estructura Presupuestaria desde CSV o Excel (Idempotente: Crea o Actualiza)
      */
+    /**
+     * 12. Importar Estructura Presupuestaria desde CSV o Excel (Idempotente: Crea o Actualiza)
+     */
     public function importarEstructura(Request $request)
     {
         $request->validate([
@@ -1046,9 +1049,11 @@ public function __construct()
                 ->pluck('id', 'codigo')
                 ->toArray();
 
-            $pendientesPadre = [];
-            $creados         = 0;
-            $actualizados    = 0;
+            $pendientesPadre   = [];
+            $creados           = 0;
+            $actualizados      = 0;
+            $cuentasVinculadas = 0;
+            $cuentasNoHallas   = [];
 
             foreach ($filasLeidas as $fila) {
                 if (!is_array($fila) || count($fila) < 2) {
@@ -1115,26 +1120,30 @@ public function __construct()
                     $pendientesPadre[] = ['nodo' => $nodo, 'codigo_padre' => $codigoPadre];
                 }
 
-                // Sincronizar cuentas contables vinculadas (acepta ID numérico o código ej. 05.02.13)
-                                if (!empty($idsCuentas)) {
+                // Sincronizar cuentas contables vinculadas (acepta ID numérico, código ej. 04.01.02, nombre exacto o "04.01.02 - Nombre")
+                if (!empty($idsCuentas)) {
                     $idsResueltos = [];
-                    // Separar únicamente por pipe (|) o punto y coma (;), respetando espacios y comas en nombres
+                    // Separar únicamente por pipe (|) o punto y coma (;), sin cortar nombres con espacios o comas
                     foreach (preg_split('/[|;]+/', $idsCuentas) as $tokenCuenta) {
                         $tokenCuenta = trim((string) $tokenCuenta);
                         if ($tokenCuenta === '') {
                             continue;
                         }
+
                         if (ctype_digit($tokenCuenta)) {
                             $ctaId = (int) DB::table('cuentas_contables')
                                 ->where('fkTienda', $fkTienda)
                                 ->where('id', (int) $tokenCuenta)
                                 ->value('id');
                         } else {
-                            // Busca por código exacto (ej. 04.01.02) o nombre dentro de la tienda activa
+                            // Extrae el código si viene como "04.01.02 - Ingresos / Aportes Rosa"
+                            $codigoExtraido = trim(explode(' - ', $tokenCuenta)[0]);
+
                             $ctaId = (int) DB::table('cuentas_contables')
                                 ->where('fkTienda', $fkTienda)
-                                ->where(function ($q) use ($tokenCuenta) {
+                                ->where(function ($q) use ($tokenCuenta, $codigoExtraido) {
                                     $q->where('cuenta', '=', $tokenCuenta)
+                                      ->orWhere('cuenta', '=', $codigoExtraido)
                                       ->orWhere('nombre', '=', $tokenCuenta)
                                       ->orWhere('nombre', 'LIKE', $tokenCuenta . '-%')
                                       ->orWhere('nombre', 'LIKE', $tokenCuenta . ' %');
@@ -1148,12 +1157,16 @@ public function __construct()
                                 ['fkNodoPresupuesto' => $nodo->id, 'fkCuentaContable' => $ctaId],
                                 ['fkTienda' => $fkTienda, 'created_at' => now(), 'updated_at' => now()]
                             );
+                            $cuentasVinculadas++;
+                        } else {
+                            $cuentasNoHallas[] = $tokenCuenta;
                         }
                     }
 
                     if (!empty($idsResueltos)) {
                         DB::table('presupuesto_nodo_cuentas')
                             ->where('fkNodoPresupuesto', $nodo->id)
+                            ->where('fkTienda', $fkTienda)
                             ->whereNotIn('fkCuentaContable', $idsResueltos)
                             ->delete();
                     }
@@ -1185,9 +1198,15 @@ public function __construct()
                 throw new \Exception("No se encontraron filas válidas para importar.");
             }
 
+            $mensaje = "Importación completada: {$creados} partidas creadas, {$actualizados} actualizadas y {$cuentasVinculadas} cuentas vinculadas.";
+            if (!empty($cuentasNoHallas)) {
+                $unicasNoHalladas = implode(', ', array_slice(array_unique($cuentasNoHallas), 0, 5));
+                $mensaje .= " (Aviso: no se encontraron en el catálogo: {$unicasNoHalladas}).";
+            }
+
             return response()->json([
                 'status'  => 'success',
-                'message' => "Importación completada: {$creados} partidas creadas y {$actualizados} actualizadas sin duplicados."
+                'message' => $mensaje
             ]);
 
         } catch (\Throwable $e) {
@@ -1198,6 +1217,7 @@ public function __construct()
             ], 500);
         }
     }
+
 
 
     /**
