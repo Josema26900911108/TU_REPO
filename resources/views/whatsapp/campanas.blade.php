@@ -166,123 +166,129 @@
     </div>
 </div>
 @endsection
-
 @push('js')
 <script>
-const canvas = new fabric.Canvas('canvasFlyer', { backgroundColor: '#198754' });
+$(function () {
+    const canvas = new fabric.Canvas('canvasFlyer', { backgroundColor: '#198754' });
 
-// Textos iniciales de plantilla
-canvas.add(new fabric.IText('¡GRAN OFERTA!', {
-    left: 110, top: 40, fontFamily: 'Arial', fontWeight: 'bold', fontSize: 38, fill: '#ffffff'
-}));
-canvas.add(new fabric.IText('Descuentos especiales por tiempo limitado', {
-    left: 75, top: 430, fontFamily: 'Arial', fontSize: 20, fill: '#fff3cd'
-}));
-
-$('#colorFondoCanvas').on('input', function () {
-    canvas.setBackgroundColor(this.value, canvas.renderAll.bind(canvas));
-});
-
-$('#btnLimpiarCanvas').on('click', function () {
-    canvas.clear();
-    canvas.setBackgroundColor($('#colorFondoCanvas').val(), canvas.renderAll.bind(canvas));
-});
-
-$('#btnAddTitulo').on('click', function () {
-    canvas.add(new fabric.IText('TEXTO AQUÍ', {
-        left: 140, top: 120, fontFamily: 'Arial', fontWeight: 'bold', fontSize: 32, fill: '#ffffff'
+    // Textos iniciales de plantilla
+    canvas.add(new fabric.IText('¡GRAN OFERTA!', {
+        left: 110, top: 40, fontFamily: 'Arial', fontWeight: 'bold', fontSize: 38, fill: '#ffffff'
     }));
-});
-
-$('#btnAddPrecio').on('click', function () {
-    canvas.add(new fabric.IText('Q. 99.00', {
-        left: 165, top: 340, fontFamily: 'Arial', fontWeight: 'bold', fontSize: 44, fill: '#ffc107', backgroundColor: '#212529'
+    canvas.add(new fabric.IText('Descuentos especiales por tiempo limitado', {
+        left: 75, top: 430, fontFamily: 'Arial', fontSize: 20, fill: '#fff3cd'
     }));
-});
 
-$('#btnAddBadge').on('click', function () {
-    const circle = new fabric.Circle({ radius: 48, fill: '#dc3545', originX: 'center', originY: 'center' });
-    const text   = new fabric.IText('-20%\nOFF', { fontSize: 22, fontWeight: 'bold', fill: '#ffffff', textAlign: 'center', originX: 'center', originY: 'center' });
-    const group  = new fabric.Group([circle, text], { left: 370, top: 80 });
-    canvas.add(group);
-});
+    // Cambio de color de fondo (Sintaxis v7)
+    $('#colorFondoCanvas').on('input', function () {
+        canvas.backgroundColor = this.value;
+        canvas.requestRenderAll();
+    });
 
-$('#inputSubirFotoCanvas').on('change', function (e) {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function (f) {
-        fabric.Image.fromURL(f.target.result, function (img) {
+    $('#btnLimpiarCanvas').on('click', function () {
+        canvas.clear();
+        canvas.backgroundColor = $('#colorFondoCanvas').val();
+        canvas.requestRenderAll();
+    });
+
+    $('#btnAddTitulo').on('click', function () {
+        canvas.add(new fabric.IText('TEXTO AQUÍ', {
+            left: 140, top: 120, fontFamily: 'Arial', fontWeight: 'bold', fontSize: 32, fill: '#ffffff'
+        }));
+    });
+
+    $('#btnAddPrecio').on('click', function () {
+        canvas.add(new fabric.IText('Q. 99.00', {
+            left: 165, top: 340, fontFamily: 'Arial', fontWeight: 'bold', fontSize: 44, fill: '#ffc107', backgroundColor: '#212529'
+        }));
+    });
+
+    $('#btnAddBadge').on('click', function () {
+        const circle = new fabric.Circle({ radius: 48, fill: '#dc3545', originX: 'center', originY: 'center' });
+        const text   = new fabric.IText('-20%\nOFF', { fontSize: 22, fontWeight: 'bold', fill: '#ffffff', textAlign: 'center', originX: 'center', originY: 'center' });
+        const group  = new fabric.Group([circle, text], { left: 370, top: 80 });
+        canvas.add(group);
+    });
+
+    // Subir foto local (Sintaxis v7 con Promesas)
+    $('#inputSubirFotoCanvas').on('change', function (e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async function (f) {
+            const img = await fabric.FabricImage.fromURL(f.target.result);
             img.scaleToWidth(240);
             img.set({ left: 130, top: 140 });
             canvas.add(img);
-        });
-    };
-    reader.readAsDataURL(file);
-});
+            canvas.requestRenderAll();
+        };
+        reader.readAsDataURL(file);
+    });
 
-$('#btnInsertarProductoCanvas').on('click', function () {
-    const sel = $('#selectProductoCanvas').find('option:selected');
-    const url = sel.val();
-    if (!url) return;
-    fabric.Image.fromURL(url, function (img) {
+    // Insertar producto desde URL (Sintaxis v7 con Promesas)
+    $('#btnInsertarProductoCanvas').on('click', async function () {
+        const sel = $('#selectProductoCanvas').find('option:selected');
+        const url = sel.val();
+        if (!url) return;
+        const img = await fabric.FabricImage.fromURL(url, { crossOrigin: 'anonymous' });
         img.scaleToWidth(220);
         img.set({ left: 140, top: 130 });
         canvas.add(img);
-    }, { crossOrigin: 'anonymous' });
-});
-
-$('#btnEliminarObjeto').on('click', function () {
-    const obj = canvas.getActiveObject();
-    if (obj) canvas.remove(obj);
-});
-
-$('#wa_segmento').on('change', function () {
-    $('#bloqueTelefonosManuales').toggleClass('d-none', $(this).val() !== 'MANUAL');
-});
-
-// Envío de campaña y procesamiento por lotes
-$('#formCampanaWa').on('submit', function (e) {
-    e.preventDefault();
-    const incluirImg = $('#chkIncluirImagenCanvas').is(':checked');
-    const imgBase64  = incluirImg ? canvas.toDataURL({ format: 'png', quality: 0.9 }) : '';
-
-    $('#btnIniciarCampana').prop('disabled', true);
-
-    $.post("{{ route('whatsapp.campanas.store') }}", {
-        _token: '{{ csrf_token() }}',
-        titulo: $('#wa_titulo').val(),
-        mensaje: $('#wa_mensaje').val(),
-        url_enlace: $('#wa_enlace').val(),
-        segmento: $('#wa_segmento').val(),
-        telefonos_manuales: $('#wa_telefonos_manuales').val(),
-        imagen_base64: imgBase64
-    })
-    .done(function (res) {
-        $('#progresoCampanaBox').removeClass('d-none');
-        procesarSiguienteLote(res.campana_id, res.total);
-    })
-    .fail(function (xhr) {
-        $('#btnIniciarCampana').prop('disabled', false);
-        Swal.fire('Error', xhr.responseJSON?.message || 'No se pudo crear la campaña.', 'error');
+        canvas.requestRenderAll();
     });
-});
 
-function procesarSiguienteLote(campanaId, total) {
-    $.post('/whatsapp/campanas/' + campanaId + '/procesar-lote', { _token: '{{ csrf_token() }}' })
-    .done(function (res) {
-        const enviados = total - res.restantes;
-        const pct = Math.round((enviados / total) * 100);
-        $('#progresoBarra').css('width', pct + '%').text(pct + '%');
-        $('#progresoTexto').text(`Enviando: ${enviados} de ${total} mensajes...`);
-
-        if (res.finalizado) {
-            Swal.fire('¡Campaña Finalizada!', `Se procesaron ${total} destinatarios.`, 'success')
-                .then(() => window.location.reload());
-        } else {
-            procesarSiguienteLote(campanaId, total);
-        }
+    $('#btnEliminarObjeto').on('click', function () {
+        const obj = canvas.getActiveObject();
+        if (obj) canvas.remove(obj);
     });
-}
+
+    $('#wa_segmento').on('change', function () {
+        $('#bloqueTelefonosManuales').toggleClass('d-none', $(this).val() !== 'MANUAL');
+    });
+
+    // Envío de campaña y procesamiento por lotes
+    $('#formCampanaWa').on('submit', function (e) {
+        e.preventDefault();
+        const incluirImg = $('#chkIncluirImagenCanvas').is(':checked');
+        const imgBase64  = incluirImg ? canvas.toDataURL({ format: 'png', quality: 0.9 }) : '';
+
+        $('#btnIniciarCampana').prop('disabled', true);
+
+        $.post("{{ route('whatsapp.campanas.store') }}", {
+            _token: '{{ csrf_token() }}',
+            titulo: $('#wa_titulo').val(),
+            mensaje: $('#wa_mensaje').val(),
+            url_enlace: $('#wa_enlace').val(),
+            segmento: $('#wa_segmento').val(),
+            telefonos_manuales: $('#wa_telefonos_manuales').val(),
+            imagen_base64: imgBase64
+        })
+        .done(function (res) {
+            $('#progresoCampanaBox').removeClass('d-none');
+            procesarSiguienteLote(res.campana_id, res.total);
+        })
+        .fail(function (xhr) {
+            $('#btnIniciarCampana').prop('disabled', false);
+            Swal.fire('Error', xhr.responseJSON?.message || 'No se pudo crear la campaña.', 'error');
+        });
+    });
+
+    function procesarSiguienteLote(campanaId, total) {
+        $.post('/whatsapp/campanas/' + campanaId + '/procesar-lote', { _token: '{{ csrf_token() }}' })
+        .done(function (res) {
+            const enviados = total - res.restantes;
+            const pct = Math.round((enviados / total) * 100);
+            $('#progresoBarra').css('width', pct + '%').text(pct + '%');
+            $('#progresoTexto').text(`Enviando: ${enviados} de ${total} mensajes...`);
+
+            if (res.finalizado) {
+                Swal.fire('¡Campaña Finalizada!', `Se procesaron ${total} destinatarios.`, 'success')
+                    .then(() => window.location.reload());
+            } else {
+                procesarSiguienteLote(campanaId, total);
+            }
+        });
+    }
+});
 </script>
 @endpush
