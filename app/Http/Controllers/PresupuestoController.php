@@ -11,19 +11,19 @@ use Illuminate\Support\Facades\DB;
 
 class PresupuestoController extends Controller
 {
-public function __construct()
-{
-    $this->middleware('permission:ver-presupuesto', ['only' => ['index']]);
-    $this->middleware('permission:crear-presupuesto', ['only' => ['storeNodo']]);
-    $this->middleware('permission:editar-presupuesto', ['only' => ['updateNodo', 'asociarCuentas']]);
-    $this->middleware('permission:mover-nodo-presupuesto', ['only' => ['moverNodo']]);
-    $this->middleware('permission:asignar-presupuesto', ['only' => ['guardarAsignacion']]);
-    $this->middleware('permission:clonar-rama-presupuesto', ['only' => ['clonarRama']]);
-    $this->middleware('permission:clonar-presupuesto', ['only' => ['clonarPeriodo']]);
-    $this->middleware('permission:trasladar-presupuesto', ['only' => ['trasladarPresupuesto']]);
-    $this->middleware('permission:exportar-presupuesto', ['only' => ['exportarEstructura']]);
-    $this->middleware('permission:importar-presupuesto', ['only' => ['importarEstructura']]);
-}
+    public function __construct()
+    {
+        $this->middleware('permission:ver-presupuesto', ['only' => ['index']]);
+        $this->middleware('permission:crear-presupuesto', ['only' => ['storeNodo']]);
+        $this->middleware('permission:editar-presupuesto', ['only' => ['updateNodo', 'asociarCuentas']]);
+        $this->middleware('permission:mover-nodo-presupuesto', ['only' => ['moverNodo']]);
+        $this->middleware('permission:asignar-presupuesto', ['only' => ['guardarAsignacion']]);
+        $this->middleware('permission:clonar-rama-presupuesto', ['only' => ['clonarRama']]);
+        $this->middleware('permission:clonar-presupuesto', ['only' => ['clonarPeriodo', 'clonarAnio']]);
+        $this->middleware('permission:trasladar-presupuesto', ['only' => ['trasladarPresupuesto']]);
+        $this->middleware('permission:exportar-presupuesto', ['only' => ['exportarEstructura', 'descargarFormatoEstructura']]);
+        $this->middleware('permission:importar-presupuesto', ['only' => ['importarEstructura']]);
+    }
 
     public function index(Request $request)
     {
@@ -53,7 +53,6 @@ public function __construct()
             ->get()
             ->groupBy('fkNodoPresupuesto');
 
-
         // 3. Obtener techos presupuestados (mensual o acumulado anual si mes == 0)
         $queryAsig = PresupuestoAsignacion::where('fkTienda', $fkTienda)
             ->where('anio', $anio);
@@ -82,8 +81,6 @@ public function __construct()
         if ($mes > 0) {
             $queryEjecucion->whereMonth('f.FechaContabilizacion', $mes);
         }
-
-
 
         $ejecucionPorCuenta = $queryEjecucion->select(
                 'df.fkCuenetaContable as cuenta_id',
@@ -247,22 +244,22 @@ public function __construct()
         $margenSeguridad = $ingresosReal > 0 ? (($ingresosReal - $peReal) / $ingresosReal) * 100 : 0;
 
         return [
-            'ingresos_pres'    => round($ingresosPres, 2),
-            'ingresos_real'    => round($ingresosReal, 2),
-            'cv_pres'          => round($cvPres, 2),
-            'cv_real'          => round($cvReal, 2),
-            'gf_pres'          => round($gfPres, 2),
-            'gf_real'          => round($gfReal, 2),
-            'inv_pres'         => round($invPres, 2),
-            'inv_real'         => round($invReal, 2),
-            'mc_real'          => round($mcReal, 2),
-            'porc_mc_real'     => round($porcMcReal * 100, 2),
-            'porc_mc_pres'     => round($porcMcPres * 100, 2),
+            'ingresos_pres'         => round($ingresosPres, 2),
+            'ingresos_real'         => round($ingresosReal, 2),
+            'cv_pres'               => round($cvPres, 2),
+            'cv_real'               => round($cvReal, 2),
+            'gf_pres'               => round($gfPres, 2),
+            'gf_real'               => round($gfReal, 2),
+            'inv_pres'              => round($invPres, 2),
+            'inv_real'              => round($invReal, 2),
+            'mc_real'               => round($mcReal, 2),
+            'porc_mc_real'          => round($porcMcReal * 100, 2),
+            'porc_mc_pres'          => round($porcMcPres * 100, 2),
             'punto_equilibrio_real' => round($peReal, 2),
             'punto_equilibrio_pres' => round($pePres, 2),
-            'ebitda_real'      => round($ebitdaReal, 2),
-            'ebitda_pres'      => round($ebitdaPres, 2),
-            'margen_seguridad' => round($margenSeguridad, 2),
+            'ebitda_real'           => round($ebitdaReal, 2),
+            'ebitda_pres'           => round($ebitdaPres, 2),
+            'margen_seguridad'      => round($margenSeguridad, 2),
         ];
     }
 
@@ -286,7 +283,6 @@ public function __construct()
             $anio     = (int) $request->input('anio_presupuesto');
             $padreId  = $request->input('padre_id') ? (int) $request->input('padre_id') : null;
 
-            // Si tiene padre, heredamos su naturaleza financiera para mantener consistencia en el árbol
             $naturaleza = $request->input('naturaleza_financiera');
             if ($padreId) {
                 $padre = PresupuestoNodo::where('id', $padreId)->where('fkTienda', $fkTienda)->first();
@@ -337,7 +333,6 @@ public function __construct()
                 throw new \Exception("Este nodo tiene sub-nodos hijos. Asocia las cuentas contables únicamente en los nodos finales (hojas).");
             }
 
-            // Filtrar estrictamente solo los IDs de cuentas_contables que pertenecen a esta tienda
             $cuentasIds = DB::table('cuentas_contables')
                 ->where('fkTienda', $fkTienda)
                 ->whereIn('id', $request->input('cuentas', []))
@@ -369,7 +364,6 @@ public function __construct()
         }
     }
 
-
     /**
      * 4. Asignar Presupuesto Mensual o Distribuir Monto Anual (12 meses) en un Nodo Hoja
      */
@@ -378,7 +372,7 @@ public function __construct()
         $request->validate([
             'fkNodoPresupuesto' => 'required|integer',
             'anio'              => 'required|integer',
-            'mes'               => 'required|integer|min:0|max:12', // 0 = Distribuir en los 12 meses
+            'mes'               => 'required|integer|min:0|max:12',
             'monto'             => 'required|numeric|min:0',
             'justificacion'     => 'nullable|string|max:500',
         ]);
@@ -482,17 +476,14 @@ public function __construct()
                 throw new \Exception("Saldo insuficiente en la partida origen (Disponible: Q " . number_format($vigenteOrigen, 2) . ").");
             }
 
-            // Descontar de origen
             $asigOrigen->decrement('monto_modificado', $monto);
 
-            // Sumar a destino
             $asigDestino = PresupuestoAsignacion::firstOrCreate(
                 ['fkNodoPresupuesto' => $destinoId, 'anio' => $anio, 'mes' => $mes],
                 ['monto_aprobado' => 0, 'monto_modificado' => 0, 'monto_comprometido' => 0, 'estatus' => 'A', 'fkTienda' => $fkTienda, 'fkUsuario' => $fkUsuario]
             );
             $asigDestino->increment('monto_modificado', $monto);
 
-            // Registrar bitácora auditable
             PresupuestoMovimiento::create([
                 'fkTienda'        => $fkTienda,
                 'anio'            => $anio,
@@ -562,7 +553,6 @@ public function __construct()
                 ]);
                 $mapaIds[$n->id] = $nuevo->id;
 
-                // Clonar cuentas contables asociadas
                 $cuentas = DB::table('presupuesto_nodo_cuentas')
                     ->where('fkNodoPresupuesto', $n->id)
                     ->pluck('fkCuentaContable');
@@ -589,7 +579,7 @@ public function __construct()
         }
     }
 
-        /**
+    /**
      * 7. Editar Nombre / Código / Naturaleza de un Nodo
      */
     public function updateNodo(Request $request, $id)
@@ -612,7 +602,6 @@ public function __construct()
                 'naturaleza_financiera' => $request->input('naturaleza_financiera'),
             ]);
 
-            // Si es nodo padre, propagamos la naturaleza financiera a sus descendientes para coherencia del Punto de Equilibrio
             if (($nodo->rgt - $nodo->lft) > 1) {
                 PresupuestoNodo::where('fkTienda', $fkTienda)
                     ->where('anio_presupuesto', $nodo->anio_presupuesto)
@@ -657,12 +646,10 @@ public function __construct()
                     ->where('anio_presupuesto', $nodo->anio_presupuesto)
                     ->firstOrFail();
 
-                // Evitar ciclos: el nuevo padre no puede estar dentro del subárbol del nodo movido
                 if ($nuevoPadre->lft > $nodo->lft && $nuevoPadre->rgt < $nodo->rgt) {
                     throw new \Exception("No puedes mover un nodo dentro de uno de sus propios sub-nodos hijos.");
                 }
 
-                // El nuevo padre no puede tener cuentas contables directas asignadas (debe ser agrupador)
                 $tieneCuentas = DB::table('presupuesto_nodo_cuentas')
                     ->where('fkNodoPresupuesto', $nuevoPadre->id)
                     ->exists();
@@ -670,7 +657,6 @@ public function __construct()
                     throw new \Exception("El nodo destino tiene cuentas contables asociadas. Desasócialas primero si deseas convertirlo en agrupador.");
                 }
 
-                // Actualizar naturaleza financiera de la rama movida al nuevo padre
                 PresupuestoNodo::where('fkTienda', $fkTienda)
                     ->where('anio_presupuesto', $nodo->anio_presupuesto)
                     ->where('lft', '>=', $nodo->lft)
@@ -724,7 +710,6 @@ public function __construct()
                 ]);
                 $mapaIds[$n->id] = $clon->id;
 
-                // Copiar cuentas contables vinculadas
                 $cuentas = DB::table('presupuesto_nodo_cuentas')
                     ->where('fkNodoPresupuesto', $n->id)
                     ->pluck('fkCuentaContable');
@@ -739,20 +724,19 @@ public function __construct()
                     ]);
                 }
 
-                // Copiar techos mensuales aprobados si el usuario marcó incluir montos
                 if ($request->boolean('incluir_montos', true)) {
                     $asigs = PresupuestoAsignacion::where('fkNodoPresupuesto', $n->id)->get();
                     foreach ($asigs as $a) {
                         PresupuestoAsignacion::create([
-                            'fkNodoPresupuesto' => $clon->id,
-                            'anio'              => $a->anio,
-                            'mes'               => $a->mes,
-                            'monto_aprobado'    => $a->monto_aprobado,
-                            'monto_modificado'  => 0,
-                            'monto_comprometido'=> 0,
-                            'estatus'           => 'A',
-                            'fkTienda'          => $fkTienda,
-                            'fkUsuario'         => $fkUsuario,
+                            'fkNodoPresupuesto'  => $clon->id,
+                            'anio'               => $a->anio,
+                            'mes'                => $a->mes,
+                            'monto_aprobado'     => $a->monto_aprobado,
+                            'monto_modificado'   => 0,
+                            'monto_comprometido' => 0,
+                            'estatus'            => 'A',
+                            'fkTienda'           => $fkTienda,
+                            'fkUsuario'          => $fkUsuario,
                         ]);
                     }
                 }
@@ -774,10 +758,10 @@ public function __construct()
     public function clonarPeriodo(Request $request)
     {
         $request->validate([
-            'anio_origen'     => 'required|integer',
-            'anio_destino'    => 'required|integer|different:anio_origen',
-            'incluir_montos'  => 'nullable|boolean',
-            'factor_ajuste'   => 'nullable|numeric|min:0', // Ej: 1.05 para +5% inflación
+            'anio_origen'    => 'required|integer',
+            'anio_destino'   => 'required|integer|different:anio_origen',
+            'incluir_montos' => 'nullable|boolean',
+            'factor_ajuste'  => 'nullable|numeric|min:0',
         ]);
 
         try {
@@ -932,12 +916,6 @@ public function __construct()
     }
 
     /**
-     * 12. Importar Estructura Presupuestaria desde CSV
-     */
-    /**
-     * 12. Importar Estructura Presupuestaria desde CSV o Excel (Idempotente: Crea o Actualiza)
-     */
-    /**
      * 12. Importar Estructura Presupuestaria desde CSV o Excel (Idempotente: Crea o Actualiza)
      */
     public function importarEstructura(Request $request)
@@ -1053,7 +1031,7 @@ public function __construct()
             $creados           = 0;
             $actualizados      = 0;
             $cuentasVinculadas = 0;
-            $cuentasNoHallas   = [];
+            $cuentasNoHalladas = [];
 
             foreach ($filasLeidas as $fila) {
                 if (!is_array($fila) || count($fila) < 2) {
@@ -1077,7 +1055,6 @@ public function __construct()
 
                 $padreId = (!empty($codigoPadre) && isset($mapaPorCodigo[$codigoPadre])) ? $mapaPorCodigo[$codigoPadre] : null;
 
-                // Buscar nodo existente por código (o por nombre si no trae código) para evitar duplicados
                 $nodoExistente = null;
                 if (!empty($codigo)) {
                     $nodoExistente = PresupuestoNodo::where('fkTienda', $fkTienda)
@@ -1120,10 +1097,9 @@ public function __construct()
                     $pendientesPadre[] = ['nodo' => $nodo, 'codigo_padre' => $codigoPadre];
                 }
 
-                // Sincronizar cuentas contables vinculadas (acepta ID numérico, código ej. 04.01.02, nombre exacto o "04.01.02 - Nombre")
+                // Sincronizar cuentas contables vinculadas usando exclusivamente la columna 'nombre' e 'id'
                 if (!empty($idsCuentas)) {
                     $idsResueltos = [];
-                    // Separar únicamente por pipe (|) o punto y coma (;), sin cortar nombres con espacios o comas
                     foreach (preg_split('/[|;]+/', $idsCuentas) as $tokenCuenta) {
                         $tokenCuenta = trim((string) $tokenCuenta);
                         if ($tokenCuenta === '') {
@@ -1142,11 +1118,10 @@ public function __construct()
                             $ctaId = (int) DB::table('cuentas_contables')
                                 ->where('fkTienda', $fkTienda)
                                 ->where(function ($q) use ($tokenCuenta, $codigoExtraido) {
-                                    $q->where('cuenta', '=', $tokenCuenta)
-                                      ->orWhere('cuenta', '=', $codigoExtraido)
-                                      ->orWhere('nombre', '=', $tokenCuenta)
-                                      ->orWhere('nombre', 'LIKE', $tokenCuenta . '-%')
-                                      ->orWhere('nombre', 'LIKE', $tokenCuenta . ' %');
+                                    $q->where('nombre', '=', $tokenCuenta)
+                                      ->orWhere('nombre', 'LIKE', $codigoExtraido . ' -%')
+                                      ->orWhere('nombre', 'LIKE', $codigoExtraido . '-%')
+                                      ->orWhere('nombre', 'LIKE', $codigoExtraido . ' %');
                                 })
                                 ->value('id');
                         }
@@ -1159,7 +1134,7 @@ public function __construct()
                             );
                             $cuentasVinculadas++;
                         } else {
-                            $cuentasNoHallas[] = $tokenCuenta;
+                            $cuentasNoHalladas[] = $tokenCuenta;
                         }
                     }
 
@@ -1199,8 +1174,8 @@ public function __construct()
             }
 
             $mensaje = "Importación completada: {$creados} partidas creadas, {$actualizados} actualizadas y {$cuentasVinculadas} cuentas vinculadas.";
-            if (!empty($cuentasNoHallas)) {
-                $unicasNoHalladas = implode(', ', array_slice(array_unique($cuentasNoHallas), 0, 5));
+            if (!empty($cuentasNoHalladas)) {
+                $unicasNoHalladas = implode(', ', array_slice(array_unique($cuentasNoHalladas), 0, 5));
                 $mensaje .= " (Aviso: no se encontraron en el catálogo: {$unicasNoHalladas}).";
             }
 
@@ -1217,8 +1192,6 @@ public function __construct()
             ], 500);
         }
     }
-
-
 
     /**
      * 13. Descargar Plantilla CSV de ejemplo con la estructura presupuestaria inicial
@@ -1255,5 +1228,4 @@ public function __construct()
             'Cache-Control'       => 'no-store, no-cache',
         ]);
     }
-
 }
