@@ -76,13 +76,13 @@ public function __construct()
         $queryEjecucion = DB::table('DetalleFolio as df')
             ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
             ->where('f.fkTienda', $fkTienda)
-            ->where('f.EstatusContable', 'C')
-            ->whereYear('f.FechaContabilizacion', $anio);
-
+            ->whereIn('f.EstatusContable', ['C', 'A']) // Cubre Contabilizada ('C') o Activa ('A')
+            ->whereYear(DB::raw('COALESCE(f.FechaContabilizacion, f.FechaContable)'), $anio);
 
         if ($mes > 0) {
-            $queryEjecucion->whereMonth('f.FechaContabilizacion', $mes);
+            $queryEjecucion->whereMonth(DB::raw('COALESCE(f.FechaContabilizacion, f.FechaContable)'), $mes);
         }
+
 
         $ejecucionPorCuenta = $queryEjecucion->select(
                 'df.fkCuenetaContable as cuenta_id',
@@ -1115,9 +1115,10 @@ public function __construct()
                 }
 
                 // Sincronizar cuentas contables vinculadas (acepta ID numérico o código ej. 05.02.13)
-                if (!empty($idsCuentas)) {
+                                if (!empty($idsCuentas)) {
                     $idsResueltos = [];
-                    foreach (preg_split('/[|,\s]+/', $idsCuentas) as $tokenCuenta) {
+                    // Separar únicamente por pipe (|) o punto y coma (;), respetando espacios y comas en nombres
+                    foreach (preg_split('/[|;]+/', $idsCuentas) as $tokenCuenta) {
                         $tokenCuenta = trim((string) $tokenCuenta);
                         if ($tokenCuenta === '') {
                             continue;
@@ -1128,17 +1129,17 @@ public function __construct()
                                 ->where('id', (int) $tokenCuenta)
                                 ->value('id');
                         } else {
-                            // Busca por código o nombre dentro de la tienda activa
+                            // Busca por código exacto (ej. 04.01.02) o nombre dentro de la tienda activa
                             $ctaId = (int) DB::table('cuentas_contables')
                                 ->where('fkTienda', $fkTienda)
                                 ->where(function ($q) use ($tokenCuenta) {
-                                    $q->where('nombre', 'LIKE', $tokenCuenta . '-%')
-                                      ->orWhere('nombre', 'LIKE', $tokenCuenta . ' %')
-                                      ->orWhere('nombre', '=', $tokenCuenta);
+                                    $q->where('cuenta', '=', $tokenCuenta)
+                                      ->orWhere('nombre', '=', $tokenCuenta)
+                                      ->orWhere('nombre', 'LIKE', $tokenCuenta . '-%')
+                                      ->orWhere('nombre', 'LIKE', $tokenCuenta . ' %');
                                 })
                                 ->value('id');
                         }
-
 
                         if ($ctaId > 0) {
                             $idsResueltos[] = $ctaId;
