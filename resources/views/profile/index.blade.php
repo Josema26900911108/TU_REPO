@@ -88,7 +88,7 @@
                         </div>
                     </div>
                     <div class="col-sm-8">
-                        <input type="text" readonly name="tienda" id="tienda" class="form-control" value="{{ $tienda->Nombre }}">
+                        <input type="text" readonly name="tienda" id="tienda" class="form-control" value="{{ $tienda?->Nombre ?? 'Sin tienda asignada' }}">
                     </div>
                 </div>
 
@@ -101,9 +101,10 @@
                         </div>
                     </div>
                     <div class="col-sm-8">
-                        <input type="text" readonly name="centro" id="centro" class="form-control" value="{{ $centro->codigo }}">
+                        <input type="text" readonly name="centro" id="centro" class="form-control" value="{{ $centro?->codigo ?? 'Sin centro asignado' }}">
                     </div>
                 </div>
+
 
                 <!---- 🌟 NUEVA SECCIÓN: CAPTURA DE FIRMA DIGITAL 🌟 ---->
                 <div class="row mb-4">
