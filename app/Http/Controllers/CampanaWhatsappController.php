@@ -64,7 +64,10 @@ class CampanaWhatsappController extends Controller
 
         $fkTienda = (int) session('user_fkTienda');
         if ($fkTienda <= 0) {
-            return response()->json(['success' => false, 'message' => 'No hay una tienda activa en la sesión.'], 422);
+            return response()->json([
+                'success' => false,
+                'message' => 'No hay una tienda activa en la sesión.'
+            ], 422);
         }
 
         $imagenPath = null;
@@ -159,81 +162,96 @@ class CampanaWhatsappController extends Controller
     }
 
     /**
-     * Procesa un lote de envíos pendientes verificando estrictamente que pertenezca a $fkTienda
+     * Procesa lotes de 2 envíos pendientes verificando estrictamente que pertenezca a $fkTienda
      */
-    public function procesarLote($id)
+     public function procesarLote($id)
     {
-        $fkTienda = (int) session('user_fkTienda');
+        try {
+            $fkTienda = (int) session('user_fkTienda');
 
-        $campana = DB::table('campanas_whatsapp')
-            ->where('id', $id)
-            ->where('fkTienda', $fkTienda)
-            ->firstOrFail();
-
-        $pendientes = DB::table('campana_whatsapp_envios')
-            ->where('campana_id', $id)
-            ->where('fkTienda', $fkTienda)
-            ->where('estatus', 'P')
-            ->limit(5)
-            ->get();
-
-        if ($pendientes->isEmpty()) {
-            DB::table('campanas_whatsapp')
+            $campana = DB::table('campanas_whatsapp')
                 ->where('id', $id)
                 ->where('fkTienda', $fkTienda)
-                ->update(['estatus' => 'F', 'updated_at' => now()]);
+                ->first();
 
-            return response()->json(['finalizado' => true, 'restantes' => 0]);
-        }
-
-        // Envía usando exclusivamente la instancia WhatsApp de esta tienda ($fkTienda)
-        $wa        = new WhatsappNotificacionService();
-        $urlImagen = $campana->imagen_path ? asset('storage/' . $campana->imagen_path) : null;
-
-        foreach ($pendientes as $envio) {
-            $textoPersonalizado = str_replace('{nombre}', $envio->nombre_destinatario ?? 'Cliente', $campana->mensaje);
-            if (!empty($campana->url_enlace)) {
-                $textoPersonalizado .= "\n\n🔗 " . $campana->url_enlace;
+            if (!$campana) {
+                return response()->json([
+                    'success' => false,
+                    'message' => "Campaña #{$id} no encontrada para la tienda #{$fkTienda}."
+                ], 404);
             }
 
-            $ok = $urlImagen
-                ? $wa->enviarImagenConTexto($envio->telefono, $urlImagen, $textoPersonalizado, $fkTienda)
-                : $wa->enviarMensajeTexto($envio->telefono, $textoPersonalizado, $fkTienda, false);
-
-            DB::table('campana_whatsapp_envios')
-                ->where('id', $envio->id)
+            $pendientes = DB::table('campana_whatsapp_envios')
+                ->where('campana_id', $id)
                 ->where('fkTienda', $fkTienda)
-                ->update([
-                    'estatus'    => $ok ? 'E' : 'F',
-                    'enviado_at' => $ok ? now() : null,
-                    'updated_at' => now(),
-                ]);
+                ->where('estatus', 'P')
+                ->limit(2)
+                ->get();
 
-            if ($ok) {
-                DB::table('campanas_whatsapp')->where('id', $id)->where('fkTienda', $fkTienda)->increment('total_enviados');
-            } else {
-                DB::table('campanas_whatsapp')->where('id', $id)->where('fkTienda', $fkTienda)->increment('total_fallidos');
+            if ($pendientes->isEmpty()) {
+                DB::table('campanas_whatsapp')
+                    ->where('id', $id)
+                    ->where('fkTienda', $fkTienda)
+                    ->update(['estatus' => 'F', 'updated_at' => now()]);
+
+                return response()->json(['finalizado' => true, 'restantes' => 0]);
             }
 
-            usleep(1500000);
-        }
+            $wa = new WhatsappNotificacionService();
 
-        $restantes = DB::table('campana_whatsapp_envios')
-            ->where('campana_id', $id)
-            ->where('fkTienda', $fkTienda)
-            ->where('estatus', 'P')
-            ->count();
+            foreach ($pendientes as $envio) {
+                $textoPersonalizado = str_replace('{nombre}', $envio->nombre_destinatario ?? 'Cliente', $campana->mensaje);
+                if (!empty($campana->url_enlace)) {
+                    $textoPersonalizado .= "\n\n🔗 " . $campana->url_enlace;
+                }
 
-        if ($restantes === 0) {
-            DB::table('campanas_whatsapp')
-                ->where('id', $id)
+                if (!empty($campana->imagen_path) && method_exists($wa, 'enviarImagenConTexto')) {
+                    $ok = $wa->enviarImagenConTexto($envio->telefono, $campana->imagen_path, $textoPersonalizado, $fkTienda);
+                } else {
+                    $ok = $wa->enviarMensajeTexto($envio->telefono, $textoPersonalizado, $fkTienda, false);
+                }
+
+                DB::table('campana_whatsapp_envios')
+                    ->where('id', $envio->id)
+                    ->where('fkTienda', $fkTienda)
+                    ->update([
+                        'estatus'    => $ok ? 'E' : 'F',
+                        'enviado_at' => $ok ? now() : null,
+                        'updated_at' => now(),
+                    ]);
+
+                if ($ok) {
+                    DB::table('campanas_whatsapp')->where('id', $id)->where('fkTienda', $fkTienda)->increment('total_enviados');
+                } else {
+                    DB::table('campanas_whatsapp')->where('id', $id)->where('fkTienda', $fkTienda)->increment('total_fallidos');
+                }
+
+                usleep(500000);
+            }
+
+            $restantes = DB::table('campana_whatsapp_envios')
+                ->where('campana_id', $id)
                 ->where('fkTienda', $fkTienda)
-                ->update(['estatus' => 'F', 'updated_at' => now()]);
-        }
+                ->where('estatus', 'P')
+                ->count();
 
-        return response()->json([
-            'finalizado' => $restantes === 0,
-            'restantes'  => $restantes,
-        ]);
+            if ($restantes === 0) {
+                DB::table('campanas_whatsapp')
+                    ->where('id', $id)
+                    ->where('fkTienda', $fkTienda)
+                    ->update(['estatus' => 'F', 'updated_at' => now()]);
+            }
+
+            return response()->json([
+                'finalizado' => $restantes === 0,
+                'restantes'  => $restantes,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage() . ' (Línea: ' . $e->getLine() . ')'
+            ], 500);
+        }
     }
+
 }

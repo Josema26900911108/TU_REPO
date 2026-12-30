@@ -222,7 +222,7 @@ class WhatsappNotificacionService
         /**
      * Envía una imagen (URL pública o Base64) con pie de foto y enlace por WhatsApp.
      */
-    public function enviarImagenConTexto(string $numeroDestino, string $urlImagen, string $caption, ?int $fkTienda = null): bool
+    public function enviarImagenConTexto(string $numeroDestino, string $rutaOUrlImagen, string $caption, ?int $fkTienda = null): bool
     {
         if (!filter_var(env('WHATSAPP_ENABLED', true), FILTER_VALIDATE_BOOLEAN)) {
             return false;
@@ -231,8 +231,15 @@ class WhatsappNotificacionService
         $ctx     = $this->resolverContextoWhatsapp($fkTienda, false);
         $destino = $this->formatearTelefonoGT($numeroDestino);
 
-        if (empty($destino) || empty($urlImagen)) {
+        if (empty($destino) || empty($rutaOUrlImagen)) {
             return false;
+        }
+
+        // Convertir archivo local a Base64 puro para que Evolution/WAHA lo envíe sin depender de URL pública
+        $mediaBase64 = $rutaOUrlImagen;
+        $rutaFisica  = storage_path('app/public/' . ltrim($rutaOUrlImagen, '/'));
+        if (file_exists($rutaFisica)) {
+            $mediaBase64 = base64_encode(file_get_contents($rutaFisica));
         }
 
         $hostRaiz         = 'https://pv-codeerp.' . 'duckdns.org';
@@ -240,20 +247,20 @@ class WhatsappNotificacionService
         $wahaImgEndpoint  = "{$hostRaiz}/evolution/api/sendImage";
 
         try {
-            // 1. Intentar por Evolution API v2 (sendMedia)
             if ($ctx['instancia'] !== 'default') {
                 $respEvo = Http::withoutVerifying()
                     ->withHeaders([
                         'apikey'       => $ctx['apikey'],
                         'Content-Type' => 'application/json',
                     ])
-                    ->timeout(20)
+                    ->timeout(12)
                     ->post($evoMediaEndpoint, [
                         'number'    => $destino,
                         'mediatype' => 'image',
                         'mimetype'  => 'image/png',
+                        'fileName'  => 'promocion.png',
                         'caption'   => $caption,
-                        'media'     => $urlImagen,
+                        'media'     => $mediaBase64,
                     ]);
 
                 if ($respEvo->successful()) {
@@ -261,19 +268,18 @@ class WhatsappNotificacionService
                 }
             }
 
-            // 2. Respaldo por WAHA (sendImage)
             $respWaha = Http::withoutVerifying()
                 ->withHeaders([
                     'X-Api-Key'    => $ctx['apikey'],
                     'Content-Type' => 'application/json',
                 ])
-                ->timeout(20)
+                ->timeout(12)
                 ->post($wahaImgEndpoint, [
                     'session' => 'default',
                     'chatId'  => "{$destino}@c.us",
                     'caption' => $caption,
                     'file'    => [
-                        'url'      => $urlImagen,
+                        'data'     => $mediaBase64,
                         'mimetype' => 'image/png',
                         'filename' => 'promocion.png',
                     ],
@@ -285,5 +291,6 @@ class WhatsappNotificacionService
             return false;
         }
     }
+
 
 }

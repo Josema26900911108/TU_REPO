@@ -8,6 +8,7 @@ use App\Models\PresupuestoNodo;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class PresupuestoController extends Controller
 {
@@ -204,7 +205,6 @@ class PresupuestoController extends Controller
         $gfPres       = 0; $gfReal       = 0;
         $invPres      = 0; $invReal      = 0;
 
-        // Solo sumamos nodos hoja para no duplicar totales de padres
         foreach ($datosNodos as $item) {
             if ($item['es_padre']) {
                 continue;
@@ -225,22 +225,18 @@ class PresupuestoController extends Controller
             }
         }
 
-        // 1. Margen de Contribución (Real y Presupuestado)
         $mcReal = $ingresosReal - $cvReal;
         $mcPres = $ingresosPres - $cvPres;
 
         $porcMcReal = $ingresosReal > 0 ? ($mcReal / $ingresosReal) : ($ingresosPres > 0 ? ($mcPres / $ingresosPres) : 0);
         $porcMcPres = $ingresosPres > 0 ? ($mcPres / $ingresosPres) : 0;
 
-        // 2. Punto de Equilibrio en Quetzales (PE = Gastos Fijos / % Margen Contribución)
         $peReal = $porcMcReal > 0 ? ($gfReal / $porcMcReal) : 0;
         $pePres = $porcMcPres > 0 ? ($gfPres / $porcMcPres) : 0;
 
-        // 3. EBITDA Operativo (Ingresos - Costos Variables - Gastos Fijos)
         $ebitdaReal = $ingresosReal - $cvReal - $gfReal;
         $ebitdaPres = $ingresosPres - $cvPres - $gfPres;
 
-        // 4. Margen de Seguridad (%) = (Ventas Reales - Punto Equilibrio) / Ventas Reales
         $margenSeguridad = $ingresosReal > 0 ? (($ingresosReal - $peReal) / $ingresosReal) * 100 : 0;
 
         return [
@@ -676,7 +672,7 @@ class PresupuestoController extends Controller
     }
 
     /**
-     * 9. Clonar una Rama / Subárbol completo dentro del mismo año (para editar nombre luego)
+     * 9. Clonar una Rama / Subárbol completo dentro del mismo año
      */
     public function clonarRama(Request $request, $id)
     {
@@ -954,7 +950,6 @@ class PresupuestoController extends Controller
                 }
             } else {
                 $contenido = file_get_contents($path);
-                // 1. Limpiar BOM UTF-8 y convertir desde Windows-1252 si Excel guardó tildes en ANSI
                 $contenido = preg_replace('/^\xEF\xBB\xBF/', '', $contenido);
                 if (!mb_check_encoding($contenido, 'UTF-8')) {
                     $contenido = mb_convert_encoding($contenido, 'UTF-8', 'Windows-1252');
@@ -969,7 +964,6 @@ class PresupuestoController extends Controller
                     throw new \Exception("El archivo CSV está vacío o no contiene filas de datos.");
                 }
 
-                // 2. Autodetección universal del separador regional (; , tab | :)
                 $candidatos = [';', ',', "\t", '|', ':'];
                 $muestra    = array_slice($lineas, 0, min(5, count($lineas)));
                 $delim      = ';';
@@ -984,7 +978,6 @@ class PresupuestoController extends Controller
                     }
                 }
 
-                // Si la primera línea es directiva "sep=;" de Excel, la respetamos y saltamos
                 $inicioDatos = 1;
                 if (preg_match('/^sep=(.)$/i', trim($lineas[0]), $m)) {
                     $delim       = $m[1];
@@ -996,7 +989,6 @@ class PresupuestoController extends Controller
                 }
             }
 
-            // Helper para interpretar montos en formato latino (1.250,50) o americano (1,250.50)
             $parseMontoUniversal = function ($valor): float {
                 if (is_numeric($valor)) {
                     return round((float) $valor, 2);
@@ -1021,6 +1013,11 @@ class PresupuestoController extends Controller
 
                 return round((float) $limpio, 2);
             };
+
+            // Detectar dinámicamente la columna de código contable en cuentas_contables
+            $columnasCuentas = Schema::getColumnListing('cuentas_contables');
+            $colCodigoCuenta = collect(['codigo', 'numero_cuenta', 'cuenta', 'clave', 'nro_cuenta'])
+                ->first(fn($c) => in_array($c, $columnasCuentas, true));
 
             $mapaPorCodigo = PresupuestoNodo::where('fkTienda', $fkTienda)
                 ->where('anio_presupuesto', $anio)
@@ -1097,9 +1094,9 @@ class PresupuestoController extends Controller
                     $pendientesPadre[] = ['nodo' => $nodo, 'codigo_padre' => $codigoPadre];
                 }
 
-                // Sincronizar cuentas contables vinculadas usando exclusivamente la columna 'nombre' e 'id'
+                // Sincronizar cuentas contables vinculadas (acepta código ej. 04.01.06, nombre o ID)
+                $idsResueltos = [];
                 if (!empty($idsCuentas)) {
-                    $idsResueltos = [];
                     foreach (preg_split('/[|;]+/', $idsCuentas) as $tokenCuenta) {
                         $tokenCuenta = trim((string) $tokenCuenta);
                         if ($tokenCuenta === '') {
@@ -1112,13 +1109,16 @@ class PresupuestoController extends Controller
                                 ->where('id', (int) $tokenCuenta)
                                 ->value('id');
                         } else {
-                            // Extrae el código si viene como "04.01.02 - Ingresos / Aportes Rosa"
                             $codigoExtraido = trim(explode(' - ', $tokenCuenta)[0]);
 
                             $ctaId = (int) DB::table('cuentas_contables')
                                 ->where('fkTienda', $fkTienda)
-                                ->where(function ($q) use ($tokenCuenta, $codigoExtraido) {
-                                    $q->where('nombre', '=', $tokenCuenta)
+                                ->where(function ($q) use ($tokenCuenta, $codigoExtraido, $colCodigoCuenta) {
+                                    if ($colCodigoCuenta) {
+                                        $q->where($colCodigoCuenta, '=', $tokenCuenta)
+                                          ->orWhere($colCodigoCuenta, '=', $codigoExtraido);
+                                    }
+                                    $q->orWhere('nombre', '=', $tokenCuenta)
                                       ->orWhere('nombre', 'LIKE', $codigoExtraido . ' -%')
                                       ->orWhere('nombre', 'LIKE', $codigoExtraido . '-%')
                                       ->orWhere('nombre', 'LIKE', $codigoExtraido . ' %');
@@ -1138,6 +1138,7 @@ class PresupuestoController extends Controller
                         }
                     }
 
+                    // Reemplaza asociaciones anteriores para evitar cuentas duplicadas
                     if (!empty($idsResueltos)) {
                         DB::table('presupuesto_nodo_cuentas')
                             ->where('fkNodoPresupuesto', $nodo->id)
@@ -1147,7 +1148,6 @@ class PresupuestoController extends Controller
                     }
                 }
 
-                // Actualizar presupuesto anual distribuido en los 12 meses si viene monto > 0
                 if ($anual > 0) {
                     $mensual = round($anual / 12, 2);
                     foreach (range(1, 12) as $m) {
