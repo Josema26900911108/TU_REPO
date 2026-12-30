@@ -9,38 +9,48 @@ use Illuminate\Support\Facades\DB;
 class SuscripcionCambioPlanController extends Controller
 {
     public function __construct()
-{
-    $this->middleware('permission:ver-suscripcion|cambiar-plan-suscripcion|pagar-factura-suscripcion', ['only' => ['index']]);
-    $this->middleware('permission:cambiar-plan-suscripcion', ['only' => ['simularCambio', 'ejecutarCambio']]);
-    $this->middleware('permission:pagar-factura-suscripcion', ['only' => ['marcarFacturaPagada']]);
-}
+    {
+        $this->middleware('permission:ver-suscripcion|cambiar-plan-suscripcion|pagar-factura-suscripcion', ['only' => ['index']]);
+        $this->middleware('permission:cambiar-plan-suscripcion', ['only' => ['simularCambio', 'ejecutarCambio']]);
+        $this->middleware('permission:pagar-factura-suscripcion', ['only' => ['marcarFacturaPagada']]);
+    }
 
     public function index()
     {
         $fkTienda = session('user_fkTienda');
         $esAdmin  = (session('user_estatus') === 'ER');
 
-        // 1. Suscripciones activas (Admin ve todas; tienda ve la suya)
-        $suscripcionesQuery = DB::table('suscripciones as s')
-            ->leftJoin('saas_planes_nodos as p', 'p.id', '=', 's.plan_id')
-            ->leftJoin('tienda as t', 't.idTienda', '=', 's.fkTienda')
+        // 1. Suscripciones activas desde tienda_suscripcion_items
+        $suscripcionesQuery = DB::table('tienda_suscripcion_items as tsi')
+            ->leftJoin('saas_planes_nodos as p', 'p.id', '=', 'tsi.nodo_id')
+            ->leftJoin('tienda as t', 't.idTienda', '=', 'tsi.fkTienda')
             ->select(
-                's.*',
+                'tsi.id',
+                'tsi.fkTienda',
+                'tsi.nodo_id as plan_id',
+                'tsi.cantidad',
+                'tsi.precio_unitario_usd',
+                'tsi.subtotal_usd as plan_actual_precio',
+                'tsi.created_at as fecha_inicio',
                 'p.nombre as plan_actual_nombre',
-                DB::raw('COALESCE(p.precio_mensual, p.precio, 0) as plan_actual_precio'),
                 't.Nombre as nombre_tienda'
             )
-            ->orderByDesc('s.id');
+            ->orderByDesc('tsi.id');
 
         if (!$esAdmin && $fkTienda) {
-            $suscripcionesQuery->where('s.fkTienda', $fkTienda);
+            $suscripcionesQuery->where('tsi.fkTienda', $fkTienda);
         }
 
-        $suscripciones = $suscripcionesQuery->get();
+        $suscripciones = $suscripcionesQuery->get()->map(function ($item) {
+            $item->fecha_fin     = now()->endOfMonth()->toDateString();
+            $item->descuento_usd = 0;
+            return $item;
+        });
 
-        // 2. Catálogo de planes disponibles
+        // 2. Catálogo de planes/nodos disponibles (columna real: activo = 1)
         $planes = DB::table('saas_planes_nodos')
-            ->when(\Schema::hasColumn('saas_planes_nodos', 'estado'), fn($q) => $q->where('estado', 1))
+            ->where('activo', 1)
+            ->orderBy('nombre')
             ->get();
 
         // 3. Historial de tramos consumidos por días
@@ -73,9 +83,14 @@ class SuscripcionCambioPlanController extends Controller
         ]);
 
         try {
+            $item     = DB::table('tienda_suscripcion_items')->where('id', $id)->firstOrFail();
+            $cantidad = (int) $request->input('cantidad', $item->cantidad ?? 1);
+
             $resumen = SuscripcionProrrateoService::procesarCambioPlan(
-                (int) $id,
+                (int) $item->id,
+                (int) $item->fkTienda,
                 (int) $request->nuevo_plan_id,
+                $cantidad,
                 $request->modo_cobro,
                 true // Solo simular
             );
@@ -100,9 +115,14 @@ class SuscripcionCambioPlanController extends Controller
         ]);
 
         try {
+            $item     = DB::table('tienda_suscripcion_items')->where('id', $id)->firstOrFail();
+            $cantidad = (int) $request->input('cantidad', $item->cantidad ?? 1);
+
             $resumen = SuscripcionProrrateoService::procesarCambioPlan(
-                (int) $id,
+                (int) $item->id,
+                (int) $item->fkTienda,
                 (int) $request->nuevo_plan_id,
+                $cantidad,
                 $request->modo_cobro,
                 false // Ejecutar cambio real
             );

@@ -4,66 +4,80 @@ namespace App\Services;
 
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class SuscripcionProrrateoService
 {
     /**
-     * Simula o ejecuta un cambio de plan prorrateado por días de uso.
-     *
-     * @param int    $suscripcionId
-     * @param int    $nuevoPlanId
-     * @param string $modoCobro  'INMEDIATO' (cobra diferencia hoy por días restantes)
-     *                           o 'AL_CORTE' (acumula días plan viejo + días plan nuevo para fin de mes)
-     * @param bool   $soloSimular Si es true, devuelve el cálculo sin modificar BD (para mostrar en modal)
+     * Calcula y ejecuta el prorrateo por días de uso al cambiar de plan/nodo en tienda_suscripcion_items.
      */
     public static function procesarCambioPlan(
-        int $suscripcionId,
-        int $nuevoPlanId,
+        int $itemSuscripcionId,
+        int $fkTienda,
+        int $nuevoNodoId,
+        int $nuevaCantidad = 1,
         string $modoCobro = 'INMEDIATO',
         bool $soloSimular = false
     ): array {
-        return DB::transaction(function () use ($suscripcionId, $nuevoPlanId, $modoCobro, $soloSimular) {
-            $suscripcion = DB::table('suscripciones')->where('id', $suscripcionId)->first();
-            if (!$suscripcion) {
-                throw new \Exception("No se encontró la suscripción #{$suscripcionId}.");
+        return DB::transaction(function () use ($itemSuscripcionId, $fkTienda, $nuevoNodoId, $nuevaCantidad, $modoCobro, $soloSimular) {
+            $tienda = DB::table('tienda')->where('idTienda', $fkTienda)->first();
+            if (!$tienda) {
+                throw new \Exception("No se encontró la tienda #{$fkTienda}.");
             }
 
-            $planViejo = DB::table('saas_planes_nodos')->where('id', $suscripcion->plan_id)->first();
-            $planNuevo = DB::table('saas_planes_nodos')->where('id', $nuevoPlanId)->first();
+            $itemActual = ($itemSuscripcionId > 0)
+                ? DB::table('tienda_suscripcion_items')
+                    ->where('id', $itemSuscripcionId)
+                    ->where('fkTienda', $fkTienda)
+                    ->first()
+                : null;
 
-            if (!$planViejo || !$planNuevo) {
-                throw new \Exception("El plan actual o el nuevo plan seleccionado no existe.");
+            $planViejo = $itemActual
+                ? DB::table('saas_planes_nodos')->where('id', $itemActual->nodo_id)->first()
+                : null;
+
+            $planNuevo = DB::table('saas_planes_nodos')->where('id', $nuevoNodoId)->first();
+            if (!$planNuevo) {
+                throw new \Exception("El nuevo plan seleccionado no existe.");
             }
 
-            if ((int) $planViejo->id === (int) $planNuevo->id) {
-                throw new \Exception("La suscripción ya tiene activo el plan '{$planNuevo->nombre}'.");
+            if ($itemActual && (int) $itemActual->nodo_id === (int) $nuevoNodoId && (int) $itemActual->cantidad === max(1, $nuevaCantidad)) {
+                throw new \Exception("La suscripción ya tiene activo ese mismo plan y cantidad.");
             }
 
-            // Fechas del ciclo actual (ajustar nombres de columna si en tu tabla se llaman fecha_inicio / fecha_fin)
-            $inicioCiclo = Carbon::parse($suscripcion->fecha_inicio ?? now()->startOfMonth())->startOfDay();
-            $finCiclo    = Carbon::parse($suscripcion->fecha_fin ?? now()->endOfMonth())->startOfDay();
+            // Obtener fechas del ciclo actual desde el último pago o el mes calendario en curso
+            $ultimoPago = Schema::hasTable('suscripciones_pagos')
+                ? DB::table('suscripciones_pagos')
+                    ->where('fkTienda', $fkTienda)
+                    ->orderByDesc('id')
+                    ->first()
+                : null;
+
+            $inicioCiclo = ($ultimoPago && !empty($ultimoPago->fecha_inicio))
+                ? Carbon::parse($ultimoPago->fecha_inicio)->startOfDay()
+                : now()->startOfMonth()->startOfDay();
+
+            $finCiclo = ($ultimoPago && !empty($ultimoPago->fecha_fin))
+                ? Carbon::parse($ultimoPago->fecha_fin)->startOfDay()
+                : now()->endOfMonth()->startOfDay();
+
             $fechaCambio = now()->startOfDay();
-
             if ($fechaCambio->lt($inicioCiclo)) {
                 $fechaCambio = $inicioCiclo->copy();
             }
             if ($fechaCambio->gt($finCiclo)) {
-                throw new \Exception("El ciclo de facturación ya venció el {$finCiclo->toDateString()}. Primero renueva el ciclo.");
+                $inicioCiclo = now()->startOfMonth()->startOfDay();
+                $finCiclo    = now()->endOfMonth()->startOfDay();
             }
 
-            // Total de días del ciclo (ej. 30 o 31 días)
             $diasTotalesCiclo = max(1, $inicioCiclo->diffInDays($finCiclo) + 1);
+            $diasPlanViejo    = $itemActual ? max(0, $inicioCiclo->diffInDays($fechaCambio)) : 0;
+            $diasPlanNuevo    = max(1, $diasTotalesCiclo - $diasPlanViejo);
 
-            // Días consumidos del plan viejo (desde inicio de ciclo hasta ayer)
-            $diasPlanViejo = max(0, $inicioCiclo->diffInDays($fechaCambio));
-
-            // Días restantes que usará el plan nuevo (desde hoy hasta fin de ciclo inclusive)
-            $diasPlanNuevo = max(1, $diasTotalesCiclo - $diasPlanViejo);
-
-            // Precios y tarifas diarias (ajusta 'precio_mensual' al nombre real de tu columna en saas_planes_nodos)
-            $precioViejo = round((float) ($planViejo->precio_mensual ?? $planViejo->precio ?? 0), 2);
-            $precioNuevo = round((float) ($planNuevo->precio_mensual ?? $planNuevo->precio ?? 0), 2);
-            $descuento   = round((float) ($suscripcion->descuento_usd ?? 0), 2);
+            // Cálculo usando la columna real 'precio_usd' de saas_planes_nodos
+            $precioViejo = $itemActual ? round((float) $itemActual->subtotal_usd, 2) : 0.00;
+            $unitNuevo   = round((float) ($planNuevo->precio_usd ?? 0), 2);
+            $precioNuevo = round($unitNuevo * max(1, $nuevaCantidad), 2);
 
             $tarifaDiariaViejo = round($precioViejo / $diasTotalesCiclo, 6);
             $tarifaDiariaNuevo = round($precioNuevo / $diasTotalesCiclo, 6);
@@ -72,24 +86,25 @@ class SuscripcionProrrateoService
             $costoRestanteNuevo  = round($diasPlanNuevo * $tarifaDiariaNuevo, 2);
             $totalCicloMixto     = round($costoConsumidoViejo + $costoRestanteNuevo, 2);
 
-            // Si el cliente ya había pagado el mes completo del plan viejo por adelantado:
-            $creditoYaPagado = ($modoCobro === 'INMEDIATO')
-                ? max(0, round($precioViejo - $descuento, 2))
-                : 0.00;
+            // Crédito por lo que el cliente ya pagó del plan anterior en este ciclo
+            $creditoYaPagado = ($modoCobro === 'INMEDIATO' && $itemActual) ? $precioViejo : 0.00;
 
-            // Saldo neto: (Días plan viejo + Días plan nuevo) - Lo ya pagado por el cliente
-            $saldoNeto = round($totalCicloMixto - $creditoYaPagado, 2);
+            $saldoNeto                 = round($totalCicloMixto - $creditoYaPagado, 2);
             $saldoAFavorSiguienteCiclo = ($saldoNeto < 0) ? abs($saldoNeto) : 0.00;
-            $totalAPagarHoy = ($saldoNeto > 0) ? $saldoNeto : 0.00;
+            $totalAPagarHoy            = ($saldoNeto > 0) ? $saldoNeto : 0.00;
+
+            $nombrePlanViejo = $planViejo->nombre ?? ($itemActual ? "Plan #{$itemActual->nodo_id}" : 'Sin plan previo');
+            $nombrePlanNuevo = $planNuevo->nombre ?? "Plan #{$planNuevo->id}";
 
             $resumen = [
-                'suscripcion_id'              => $suscripcionId,
+                'fkTienda'                    => $fkTienda,
+                'item_id'                     => $itemSuscripcionId,
                 'dias_totales_ciclo'          => $diasTotalesCiclo,
-                'plan_anterior'               => $planViejo->nombre ?? "Plan #{$planViejo->id}",
+                'plan_anterior'               => $nombrePlanViejo,
                 'dias_plan_anterior'          => $diasPlanViejo,
                 'tarifa_diaria_anterior'      => round($tarifaDiariaViejo, 4),
                 'monto_plan_anterior'         => $costoConsumidoViejo,
-                'plan_nuevo'                  => $planNuevo->nombre ?? "Plan #{$planNuevo->id}",
+                'plan_nuevo'                  => $nombrePlanNuevo,
                 'dias_plan_nuevo'             => $diasPlanNuevo,
                 'tarifa_diaria_nuevo'         => round($tarifaDiariaNuevo, 4),
                 'monto_plan_nuevo'            => $costoRestanteNuevo,
@@ -104,48 +119,70 @@ class SuscripcionProrrateoService
             }
 
             // 1. Cerrar tramo activo del plan anterior en suscripcion_tramos_uso
-            $tramoActivo = DB::table('suscripcion_tramos_uso')
-                ->where('suscripcion_id', $suscripcionId)
-                ->where('estatus', 'A')
-                ->first();
+            if ($itemActual) {
+                $tramoActivo = DB::table('suscripcion_tramos_uso')
+                    ->where('suscripcion_id', $itemActual->id)
+                    ->where('fkTienda', $fkTienda)
+                    ->where('estatus', 'A')
+                    ->first();
 
-            if ($tramoActivo) {
-                $desdeTramo = Carbon::parse($tramoActivo->fecha_desde)->startOfDay();
-                $diasTramo  = max(0, $desdeTramo->diffInDays($fechaCambio));
-                $montoTramo = round($diasTramo * (float) $tramoActivo->tarifa_diaria, 2);
+                if ($tramoActivo) {
+                    $desdeTramo = Carbon::parse($tramoActivo->fecha_desde)->startOfDay();
+                    $diasTramo  = max(0, $desdeTramo->diffInDays($fechaCambio));
+                    $montoTramo = round($diasTramo * (float) $tramoActivo->tarifa_diaria, 2);
 
-                DB::table('suscripcion_tramos_uso')->where('id', $tramoActivo->id)->update([
-                    'fecha_hasta'     => $fechaCambio->copy()->subDay()->toDateString(),
-                    'dias_consumidos' => $diasTramo,
-                    'subtotal_tramo'  => $montoTramo,
-                    'estatus'         => 'C',
-                    'updated_at'      => now(),
+                    DB::table('suscripcion_tramos_uso')->where('id', $tramoActivo->id)->update([
+                        'fecha_hasta'     => $fechaCambio->copy()->subDay()->toDateString(),
+                        'dias_consumidos' => $diasTramo,
+                        'subtotal_tramo'  => $montoTramo,
+                        'estatus'         => 'C',
+                        'updated_at'      => now(),
+                    ]);
+                } elseif ($diasPlanViejo > 0) {
+                    DB::table('suscripcion_tramos_uso')->insert([
+                        'suscripcion_id'      => $itemActual->id,
+                        'fkTienda'            => $fkTienda,
+                        'plan_id'             => $itemActual->nodo_id,
+                        'nombre_plan'         => $nombrePlanViejo,
+                        'precio_mensual_plan' => $precioViejo,
+                        'tarifa_diaria'       => $tarifaDiariaViejo,
+                        'fecha_desde'         => $inicioCiclo->toDateString(),
+                        'fecha_hasta'         => $fechaCambio->copy()->subDay()->toDateString(),
+                        'dias_consumidos'     => $diasPlanViejo,
+                        'subtotal_tramo'      => $costoConsumidoViejo,
+                        'estatus'             => 'C',
+                        'created_at'          => now(),
+                        'updated_at'          => now(),
+                    ]);
+                }
+
+                // Actualizar ítem en tienda_suscripcion_items
+                DB::table('tienda_suscripcion_items')->where('id', $itemActual->id)->update([
+                    'nodo_id'             => $nuevoNodoId,
+                    'cantidad'            => max(1, $nuevaCantidad),
+                    'precio_unitario_usd' => $unitNuevo,
+                    'subtotal_usd'        => $precioNuevo,
+                    'updated_at'          => now(),
                 ]);
-            } elseif ($diasPlanViejo > 0) {
-                // Registrar histórico del plan viejo si no existía tramo previo
-                DB::table('suscripcion_tramos_uso')->insert([
-                    'suscripcion_id'      => $suscripcionId,
-                    'fkTienda'            => $suscripcion->fkTienda ?? 0,
-                    'plan_id'             => $planViejo->id,
-                    'nombre_plan'         => $planViejo->nombre ?? 'Plan Anterior',
-                    'precio_mensual_plan' => $precioViejo,
-                    'tarifa_diaria'       => $tarifaDiariaViejo,
-                    'fecha_desde'         => $inicioCiclo->toDateString(),
-                    'fecha_hasta'         => $fechaCambio->copy()->subDay()->toDateString(),
-                    'dias_consumidos'     => $diasPlanViejo,
-                    'subtotal_tramo'      => $costoConsumidoViejo,
-                    'estatus'             => 'C',
+                $idItemFinal = $itemActual->id;
+            } else {
+                $idItemFinal = DB::table('tienda_suscripcion_items')->insertGetId([
+                    'fkTienda'            => $fkTienda,
+                    'nodo_id'             => $nuevoNodoId,
+                    'cantidad'            => max(1, $nuevaCantidad),
+                    'precio_unitario_usd' => $unitNuevo,
+                    'subtotal_usd'        => $precioNuevo,
                     'created_at'          => now(),
                     'updated_at'          => now(),
                 ]);
             }
 
-            // 2. Abrir nuevo tramo con el Plan Nuevo por los días restantes del ciclo
+            // 2. Abrir nuevo tramo en suscripcion_tramos_uso por los días restantes
             DB::table('suscripcion_tramos_uso')->insert([
-                'suscripcion_id'      => $suscripcionId,
-                'fkTienda'            => $suscripcion->fkTienda ?? 0,
-                'plan_id'             => $planNuevo->id,
-                'nombre_plan'         => $planNuevo->nombre ?? 'Plan Nuevo',
+                'suscripcion_id'      => $idItemFinal,
+                'fkTienda'            => $fkTienda,
+                'plan_id'             => $nuevoNodoId,
+                'nombre_plan'         => $nombrePlanNuevo,
                 'precio_mensual_plan' => $precioNuevo,
                 'tarifa_diaria'       => $tarifaDiariaNuevo,
                 'fecha_desde'         => $fechaCambio->toDateString(),
@@ -157,13 +194,13 @@ class SuscripcionProrrateoService
                 'updated_at'          => now(),
             ]);
 
-            // 3. Generar factura/nota de ajuste por el cambio de plan
+            // 3. Generar factura/ajuste de prorrateo en suscripcion_facturas
             if ($totalAPagarHoy > 0 || $modoCobro === 'AL_CORTE') {
                 $montoFacturar = ($modoCobro === 'INMEDIATO') ? $totalAPagarHoy : $totalCicloMixto;
 
                 $facturaId = DB::table('suscripcion_facturas')->insertGetId([
-                    'suscripcion_id'        => $suscripcionId,
-                    'fkTienda'              => $suscripcion->fkTienda ?? 0,
+                    'suscripcion_id'        => $idItemFinal,
+                    'fkTienda'              => $fkTienda,
                     'numero_documento'      => 'SUB-' . now()->format('Ymd') . '-' . rand(1000, 9999),
                     'periodo_inicio'        => $inicioCiclo->toDateString(),
                     'periodo_fin'           => $finCiclo->toDateString(),
@@ -174,18 +211,12 @@ class SuscripcionProrrateoService
                     'total_a_pagar'         => $montoFacturar,
                     'tipo_cobro'            => ($modoCobro === 'INMEDIATO') ? 'PRORRATEO_CAMBIO' : 'CIERRE_CICLO',
                     'estatus'               => 'P',
-                    'created_at'            => now(),
-                    'updated_at'            => now(),
+                    'created_at'          => now(),
+                    'updated_at'          => now(),
                 ]);
 
                 $resumen['factura_id'] = $facturaId;
             }
-
-            // 4. Actualizar plan activo en la tabla suscripciones
-            DB::table('suscripciones')->where('id', $suscripcionId)->update([
-                'plan_id'    => $planNuevo->id,
-                'updated_at' => now(),
-            ]);
 
             return $resumen;
         });
