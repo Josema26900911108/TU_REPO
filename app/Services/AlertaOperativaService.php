@@ -4,7 +4,6 @@ namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 
 class AlertaOperativaService
@@ -30,50 +29,64 @@ class AlertaOperativaService
 
         $ordenesPendientes = collect();
 
-        // 1. Verificar en InstalacionTecnico (órdenes iniciadas/en proceso del técnico)
+        // 1. Inspeccionar dinámicamente InstalacionTecnico
         if (Schema::hasTable('InstalacionTecnico')) {
-            $qInst = DB::table('InstalacionTecnico')
-                ->where('fkTienda', $tecnico->fkTienda);
+            $cols = Schema::getColumnListing('InstalacionTecnico');
+            $qInst = DB::table('InstalacionTecnico');
 
-            if (Schema::hasColumn('InstalacionTecnico', 'fkTecnico')) {
-                $qInst->where('fkTecnico', $tecnico->tecnico_id);
-            } elseif (Schema::hasColumn('InstalacionTecnico', 'tecnico_id')) {
-                $qInst->where('tecnico_id', $tecnico->tecnico_id);
+            if (in_array('fkTienda', $cols)) {
+                $qInst->where('fkTienda', $tecnico->fkTienda);
             }
 
-            if (Schema::hasColumn('InstalacionTecnico', 'estatus')) {
-                $qInst->whereIn('estatus', ['I', 'P', 'A', 'INICIADA', 'EN_PROCESO']);
-            } elseif (Schema::hasColumn('InstalacionTecnico', 'estado')) {
-                $qInst->whereIn('estado', ['I', 'P', 'A', 1]);
+            // Buscar columna que vincula al técnico
+            foreach (['fkTecnico', 'fktecnico', 'tecnico_id', 'idTecnico'] as $colTec) {
+                if (in_array($colTec, $cols)) {
+                    $qInst->where($colTec, $tecnico->tecnico_id);
+                    break;
+                }
             }
 
-            $colOrden = Schema::hasColumn('InstalacionTecnico', 'Orden_Trabajo')
-                ? 'Orden_Trabajo'
-                : (Schema::hasColumn('InstalacionTecnico', 'orden') ? 'orden' : 'id');
+            // Buscar columna de estatus/estado abierto o iniciado
+            foreach (['estatus', 'Estatus', 'estado', 'Estado'] as $colEst) {
+                if (in_array($colEst, $cols)) {
+                    $qInst->whereIn($colEst, ['I', 'P', 'A', 'INICIADA', 'EN_PROCESO', 1]);
+                    break;
+                }
+            }
+
+            $colOrden = collect(['Orden_Trabajo', 'orden_trabajo', 'Orden', 'orden', 'numero_orden', 'id'])
+                ->first(fn($c) => in_array($c, $cols)) ?? 'id';
 
             $ordenesPendientes = $qInst->select('id', DB::raw("{$colOrden} as numero_orden"))->get();
         }
 
-        // 2. Respaldo en tabla ETA si no encontró en InstalacionTecnico
+        // 2. Respaldo en tabla ETA si no se encontraron en InstalacionTecnico
         if ($ordenesPendientes->isEmpty() && Schema::hasTable('ETA') && !empty($tecnico->tecnico_codigo)) {
-            $qEta = DB::table('ETA')->where('fkTienda', $tecnico->fkTienda);
+            $colsEta = Schema::getColumnListing('ETA');
+            $qEta = DB::table('ETA');
 
-            if (Schema::hasColumn('ETA', 'numero_eta')) {
-                $qEta->where('numero_eta', $tecnico->tecnico_codigo);
-            } elseif (Schema::hasColumn('ETA', 'tecnico_codigo')) {
-                $qEta->where('tecnico_codigo', $tecnico->tecnico_codigo);
+            if (in_array('fkTienda', $colsEta)) {
+                $qEta->where('fkTienda', $tecnico->fkTienda);
             }
 
-            if (Schema::hasColumn('ETA', 'estatus')) {
-                $qEta->whereIn('estatus', ['I', 'P', 'INICIADA', 'EN_PROCESO']);
-            } elseif (Schema::hasColumn('ETA', 'estado')) {
-                $qEta->whereIn('estado', ['I', 'P', 'INICIADA']);
+            foreach (['numero_eta', 'codigo_tecnico', 'tecnico_codigo', 'TECNO'] as $colCod) {
+                if (in_array($colCod, $colsEta)) {
+                    $qEta->where($colCod, $tecnico->tecnico_codigo);
+                    break;
+                }
             }
 
-            if (Schema::hasColumn('ETA', 'Orden_Trabajo') || Schema::hasColumn('ETA', 'orden')) {
-                $colEta = Schema::hasColumn('ETA', 'Orden_Trabajo') ? 'Orden_Trabajo' : 'orden';
-                $ordenesPendientes = $qEta->select('id', DB::raw("{$colEta} as numero_orden"))->get();
+            foreach (['estatus', 'Estatus', 'estado', 'Estado'] as $colEst) {
+                if (in_array($colEst, $colsEta)) {
+                    $qEta->whereIn($colEst, ['I', 'P', 'A', 'INICIADA', 'EN_PROCESO']);
+                    break;
+                }
             }
+
+            $colOrdenEta = collect(['Orden_Trabajo', 'orden_trabajo', 'Orden', 'orden', 'id'])
+                ->first(fn($c) => in_array($c, $colsEta)) ?? 'id';
+
+            $ordenesPendientes = $qEta->select('id', DB::raw("{$colOrdenEta} as numero_orden"))->get();
         }
 
         if ($ordenesPendientes->isEmpty()) {
@@ -97,7 +110,7 @@ class AlertaOperativaService
             ->implode(', ');
 
         $mensaje = "Hola {$tecnico->tecnico_nombre}, alerta de sistema ({$motivo}): "
-                 . "tienes {$datosPendientes['total']} orden(es) de trabajo iniciada(s) sin cerrar ({$listaIds}). "
+                 . "tienes {$datosPendientes['total']} orden(es) iniciada(s) sin cerrar ({$listaIds}). "
                  . "Por favor ingresa y actualiza su estatus.";
 
         Log::warning('ALERTA_TECNICO_ORDENES_ABIERTAS', [
@@ -109,15 +122,18 @@ class AlertaOperativaService
             'mensaje'    => $mensaje,
         ]);
 
-        // Integración directa con tu servicio de WhatsApp existente si está configurado
         if (!empty($telefono) && class_exists(\App\Services\WhatsappNotificacionService::class)) {
             try {
+                // Código de área 502 (Guatemala) si tiene 8 dígitos
                 $telefonoDestino = (strlen($telefono) === 8) ? '502' . $telefono : $telefono;
-                \App\Services\WhatsappNotificacionService::enviarMensaje(
-                    (int) $tecnico->fkTienda,
-                    $telefonoDestino,
-                    $mensaje
-                );
+
+                if (method_exists(\App\Services\WhatsappNotificacionService::class, 'enviarMensaje')) {
+                    \App\Services\WhatsappNotificacionService::enviarMensaje(
+                        (int) $tecnico->fkTienda,
+                        $telefonoDestino,
+                        $mensaje
+                    );
+                }
             } catch (\Throwable $e) {
                 Log::error('Error enviando WhatsApp a técnico: ' . $e->getMessage());
             }

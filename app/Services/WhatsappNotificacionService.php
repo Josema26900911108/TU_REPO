@@ -3,219 +3,138 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
-class WhatsappNotificacionService
+class AlertaOperativaService
 {
-    public function formatearTelefonoGT(?string $telefono): string
+    public static function verificarOrdenesTecnicoPendientes(int $userId, ?int $fkTienda = null): ?array
     {
-        $soloDigitos = preg_replace('/[^0-9]/', '', (string) $telefono);
-        if (empty($soloDigitos)) {
-            return '';
+        $tecnico = DB::table('tecnico as t')
+            ->leftJoin('personas as p', 'p.id', '=', 't.fkpersona')
+            ->where('t.fkuser', $userId)
+            ->when($fkTienda, fn($q) => $q->where('t.fkTienda', $fkTienda))
+            ->select(
+                't.id as tecnico_id',
+                't.nombre as tecnico_nombre',
+                't.codigo as tecnico_codigo',
+                't.fkTienda',
+                'p.telefono'
+            )
+            ->first();
+
+        if (!$tecnico) {
+            return null;
         }
 
-        if (strlen($soloDigitos) === 8) {
-            return '502' . $soloDigitos;
-        }
+        $ordenesPendientes = collect();
 
-        if (strlen($soloDigitos) === 11 && str_starts_with($soloDigitos, '502')) {
-            return $soloDigitos;
-        }
+        // 1. Inspeccionar dinámicamente InstalacionTecnico
+        if (Schema::hasTable('InstalacionTecnico')) {
+            $cols = Schema::getColumnListing('InstalacionTecnico');
+            $qInst = DB::table('InstalacionTecnico');
 
-        return $soloDigitos;
-    }
+            if (in_array('fkTienda', $cols)) {
+                $qInst->where('fkTienda', $tecnico->fkTienda);
+            }
 
-    /**
-     * Envía un mensaje de texto saliendo desde el WhatsApp de la tienda (o desde la raíz SaaS si $usarRaizSaaS = true)
-     */
-    public function resolverContextoWhatsapp(?int $fkTienda = null, bool $usarRaizSaaS = false): array
-    {
-        $hostRaiz  = 'https://pv-codeerp.' . 'duckdns.org';
-        $apiKey    = (string) (config('services.whatsapp.apikey') ?: env('WHATSAPP_GATEWAY_APIKEY', 'CodeERP_WA_2026_SecretKey'));
-        $adminRaiz = $this->formatearTelefonoGT(env('WHATSAPP_ADMIN_PHONE', '50259202023'));
-
-        $instancia = 'default';
-        $telTienda = $adminRaiz;
-        $tiendaId  = $fkTienda ?? (int) session('user_fkTienda');
-
-        if ($tiendaId > 0) {
-            $tienda = DB::table('tienda')
-                ->where('idTienda', $tiendaId)
-                ->select('Telefono', 'whatsapp_instancia')
-                ->first();
-
-            if ($tienda) {
-                $telDb = $this->formatearTelefonoGT($tienda->Telefono ?? '');
-                if (!empty($telDb)) {
-                    $telTienda = $telDb;
-                }
-
-                if (!$usarRaizSaaS && !empty($tienda->whatsapp_instancia)) {
-                    $instancia = trim($tienda->whatsapp_instancia);
+            foreach (['fkTecnico', 'fktecnico', 'tecnico_id', 'idTecnico'] as $colTec) {
+                if (in_array($colTec, $cols)) {
+                    $qInst->where($colTec, $tecnico->tecnico_id);
+                    break;
                 }
             }
+
+            foreach (['estatus', 'Estatus', 'estado', 'Estado'] as $colEst) {
+                if (in_array($colEst, $cols)) {
+                    $qInst->whereIn($colEst, ['I', 'P', 'A', 'INICIADA', 'EN_PROCESO', 1]);
+                    break;
+                }
+            }
+
+            $colOrden = collect(['Orden_Trabajo', 'orden_trabajo', 'Orden', 'orden', 'numero_orden', 'id'])
+                ->first(fn($c) => in_array($c, $cols)) ?? 'id';
+
+            $ordenesPendientes = $qInst->select('id', DB::raw("{$colOrden} as numero_orden"))->get();
+        }
+
+        // 2. Respaldo en tabla ETA si no se encontraron en InstalacionTecnico
+        if ($ordenesPendientes->isEmpty() && Schema::hasTable('ETA') && !empty($tecnico->tecnico_codigo)) {
+            $colsEta = Schema::getColumnListing('ETA');
+            $qEta = DB::table('ETA');
+
+            if (in_array('fkTienda', $colsEta)) {
+                $qEta->where('fkTienda', $tecnico->fkTienda);
+            }
+
+            foreach (['numero_eta', 'codigo_tecnico', 'tecnico_codigo', 'TECNO'] as $colCod) {
+                if (in_array($colCod, $colsEta)) {
+                    $qEta->where($colCod, $tecnico->tecnico_codigo);
+                    break;
+                }
+            }
+
+            foreach (['estatus', 'Estatus', 'estado', 'Estado'] as $colEst) {
+                if (in_array($colEst, $colsEta)) {
+                    $qEta->whereIn($colEst, ['I', 'P', 'A', 'INICIADA', 'EN_PROCESO']);
+                    break;
+                }
+            }
+
+            $colOrdenEta = collect(['Orden_Trabajo', 'orden_trabajo', 'Orden', 'orden', 'id'])
+                ->first(fn($c) => in_array($c, $colsEta)) ?? 'id';
+
+            $ordenesPendientes = $qEta->select('id', DB::raw("{$colOrdenEta} as numero_orden"))->get();
+        }
+
+        if ($ordenesPendientes->isEmpty()) {
+            return null;
         }
 
         return [
-            'evolution_endpoint' => "{$hostRaiz}/evolution-v2/message/sendText/{$instancia}",
-            'waha_endpoint'      => "{$hostRaiz}/evolution/api/sendText",
-            'apikey'             => $apiKey,
-            'instancia'          => $instancia,
-            'tel_tienda'         => $telTienda,
-            'tel_raiz'           => $adminRaiz,
+            'tecnico' => $tecnico,
+            'ordenes' => $ordenesPendientes,
+            'total'   => $ordenesPendientes->count(),
         ];
     }
 
-    public function enviarMensajeTexto(string $numeroDestino, string $mensaje, ?int $fkTienda = null, bool $usarRaizSaaS = false): bool
-    {
-        if (!filter_var(env('WHATSAPP_ENABLED', true), FILTER_VALIDATE_BOOLEAN)) {
-            return false;
-        }
-
-        $ctx     = $this->resolverContextoWhatsapp($fkTienda, $usarRaizSaaS);
-        $destino = $this->formatearTelefonoGT($numeroDestino ?: $ctx['tel_tienda']);
-
-        if (empty($destino)) {
-            return false;
-        }
-
-        try {
-            if (!$usarRaizSaaS && $ctx['instancia'] !== 'default') {
-                $respEvo = Http::withoutVerifying()
-                    ->withHeaders([
-                        'apikey'       => $ctx['apikey'],
-                        'Content-Type' => 'application/json',
-                    ])
-                    ->timeout(12)
-                    ->post($ctx['evolution_endpoint'], [
-                        'number' => $destino,
-                        'text'   => $mensaje,
-                    ]);
-
-                if ($respEvo->successful()) {
-                    return true;
-                }
-            }
-
-            $respWaha = Http::withoutVerifying()
-                ->withHeaders([
-                    'X-Api-Key'    => $ctx['apikey'],
-                    'Content-Type' => 'application/json',
-                ])
-                ->timeout(15)
-                ->post($ctx['waha_endpoint'], [
-                    'session' => 'default',
-                    'chatId'  => "{$destino}@c.us",
-                    'text'    => $mensaje,
-                ]);
-
-            return $respWaha->successful();
-        } catch (\Throwable $e) {
-            Log::error("Error WhatsApp [{$ctx['instancia']} -> {$destino}]: " . $e->getMessage());
-            return false;
-        }
-    }
-
     /**
-     * Devuelve los teléfonos formateados (502XXXXXXXX) ÚNICAMENTE de los usuarios con perfil Gerencial
-     * activos en la tienda. Si ninguno tiene teléfono cargado, usa tienda.Telefono como respaldo.
+     * Envía WhatsApp directamente al teléfono del técnico (personas.telefono)
+     * usando tu WhatsappNotificacionService::enviarMensajeTexto().
      */
-    public function obtenerTelefonosGerencialesTienda(int $fkTienda): array
+    public static function notificarTecnicoPorTelefono(array $datosPendientes, string $motivo = 'Cierre de sesión'): void
     {
-        $telefonosFormateados = [];
+        $tecnico  = $datosPendientes['tecnico'];
+        $telefono = trim((string) ($tecnico->telefono ?? ''));
 
-        if (Schema::hasColumn('users', 'telefono')) {
-            $telefonosRaw = DB::table('users as u')
-                ->join('usuario_tienda as ut', 'ut.fkUsuario', '=', 'u.id')
-                ->join('model_has_roles as mhr', function ($j) {
-                    $j->on('mhr.model_id', '=', 'u.id')
-                      ->where('mhr.model_type', '=', 'App\\Models\\User');
-                })
-                ->join('roles as r', function ($j) use ($fkTienda) {
-                    $j->on('r.id', '=', 'mhr.role_id')
-                      ->where('r.fkTienda', '=', $fkTienda);
-                })
-                ->where('ut.fkTienda', $fkTienda)
-                ->where('ut.Estatus', 'A')
-                ->where('u.status', 1)
-                ->where(function ($q) {
-                    $q->where('r.name', 'LIKE', 'Perfil Gerencial%')
-                      ->orWhere('r.name', 'LIKE', 'SuperUsuario Corporativo%')
-                      ->orWhere('r.name', 'LIKE', 'administrador%');
-                })
-                ->whereNotNull('u.telefono')
-                ->where('u.telefono', '!=', '')
-                ->pluck('u.telefono')
-                ->toArray();
+        $listaIds = $datosPendientes['ordenes']
+            ->map(fn($o) => '#' . ($o->numero_orden ?? $o->id))
+            ->implode(', ');
 
-            foreach ($telefonosRaw as $tel) {
-                $limpio = $this->formatearTelefonoGT($tel);
-                if (!empty($limpio)) {
-                    $telefonosFormateados[$limpio] = true;
-                }
+        $mensaje = "⚠️ *Alerta de Órdenes Pendientes ({$motivo})*\n\n"
+                 . "Hola *{$tecnico->tecnico_nombre}*, tienes *{$datosPendientes['total']}* orden(es) iniciada(s) sin cerrar: *{$listaIds}*.\n"
+                 . "Por favor ingresa al sistema y finaliza o actualiza su estatus.";
+
+        Log::warning('ALERTA_TECNICO_ORDENES_ABIERTAS', [
+            'motivo'     => $motivo,
+            'tecnico_id' => $tecnico->tecnico_id,
+            'nombre'     => $tecnico->tecnico_nombre,
+            'telefono'   => $telefono,
+            'ordenes'    => $listaIds,
+        ]);
+
+        if (!empty($telefono) && class_exists(\App\Services\WhatsappNotificacionService::class)) {
+            try {
+                $waService = new \App\Services\WhatsappNotificacionService();
+                $waService->enviarMensajeTexto(
+                    $telefono,
+                    $mensaje,
+                    (int) $tecnico->fkTienda,
+                    false
+                );
+            } catch (\Throwable $e) {
+                Log::error('Error enviando WhatsApp a técnico: ' . $e->getMessage());
             }
-        }
-
-        // Respaldo: si ningún usuario gerencial tiene teléfono aún, usar el teléfono principal de la tienda
-        if (empty($telefonosFormateados)) {
-            $telTienda    = DB::table('tienda')->where('idTienda', $fkTienda)->value('Telefono');
-            $limpioTienda = $this->formatearTelefonoGT((string) $telTienda);
-            if (!empty($limpioTienda)) {
-                $telefonosFormateados[$limpioTienda] = true;
-            }
-        }
-
-        return array_keys($telefonosFormateados);
-    }
-
-    /**
-     * Registra notificación interna y envía alerta WhatsApp EXCLUSIVAMENTE a los usuarios Gerenciales
-     */
-    public function notificarTienda(int $fkTienda, string $tipo, string $nivel, string $titulo, string $mensaje, ?string $url = null): void
-    {
-        if (Schema::hasTable('notificaciones_sistema')) {
-            $cols    = Schema::getColumnListing('notificaciones_sistema');
-            $colTipo = in_array('tipo_alerta', $cols) ? 'tipo_alerta' : (in_array('tipo', $cols) ? 'tipo' : null);
-
-            if ($colTipo) {
-                $existeHoy = DB::table('notificaciones_sistema')
-                    ->where('fkTienda', $fkTienda)
-                    ->where($colTipo, $tipo)
-                    ->whereDate('created_at', now()->toDateString())
-                    ->exists();
-
-                if ($existeHoy) {
-                    return;
-                }
-
-                $registro = [
-                    'fkTienda'   => $fkTienda,
-                    $colTipo     => $tipo,
-                    'titulo'     => $titulo,
-                    'mensaje'    => $mensaje,
-                    'leida'      => 0,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ];
-
-                if (in_array('nivel', $cols)) {
-                    $registro['nivel'] = $nivel;
-                }
-                if (in_array('url', $cols)) {
-                    $registro['url'] = $url;
-                }
-
-                DB::table('notificaciones_sistema')->insert($registro);
-            }
-        }
-
-        $destinatariosGerenciales = $this->obtenerTelefonosGerencialesTienda($fkTienda);
-        $textoWa = "*{$titulo}*\n\n{$mensaje}";
-
-        foreach ($destinatariosGerenciales as $telGerente) {
-            $this->enviarMensajeTexto($telGerente, $textoWa, $fkTienda, false);
         }
     }
 }
