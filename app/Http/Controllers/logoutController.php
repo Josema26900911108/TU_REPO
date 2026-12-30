@@ -17,14 +17,23 @@ class logoutController extends Controller
         $user     = Auth::user();
         $fkTienda = session('user_fkTienda');
 
-        if ($user) {
-            // 1. VALIDAR CAJA ABIERTA (Cajeros)
-            $turnoAbierto = DB::table('ArqueoCaja as a')
-                ->join('cash_registers as cr', 'cr.id', '=', 'a.fkCaja')
-                ->where('a.user_id', $user->id)
-                ->whereRaw("TRIM(UPPER(a.Estatus)) = 'A'")
-                ->select('a.idArqueoCaja', 'a.fkTienda', 'a.created_at', 'cr.Nombre as nombre_caja')
-                ->first();
+      if ($user && $fkTienda) {
+            // Verificar si la tienda actual tiene cajas configuradas
+            $tiendaTieneCajas = DB::table('cash_registers')
+                ->where('fkTienda', $fkTienda)
+                ->exists();
+
+            // 1. VALIDAR CAJA ABIERTA SOLO EN LA TIENDA ACTIVA
+            $turnoAbierto = $tiendaTieneCajas
+                ? DB::table('ArqueoCaja as a')
+                    ->join('cash_registers as cr', 'cr.id', '=', 'a.fkCaja')
+                    ->where('a.user_id', $user->id)
+                    ->where('a.fkTienda', $fkTienda)
+                    ->where('cr.fkTienda', $fkTienda)
+                    ->whereRaw("TRIM(UPPER(a.Estatus)) = 'A'")
+                    ->select('a.idArqueoCaja', 'a.fkTienda', 'a.created_at', 'cr.Nombre as nombre_caja')
+                    ->first()
+                : null;
 
             if ($turnoAbierto) {
                 if (!$request->boolean('forzar_logout')) {
@@ -39,12 +48,14 @@ class logoutController extends Controller
 
                 Log::warning('CIERRE_SESION_CON_CAJA_ABIERTA', [
                     'user_id'      => $user->id,
+                    'fkTienda'     => $fkTienda,
                     'idArqueoCaja' => $turnoAbierto->idArqueoCaja,
                 ]);
             }
+            
 
             // 2. VALIDAR ÓRDENES INICIADAS SIN CERRAR (Técnicos)
-            $pendientesTecnico = AlertaOperativaService::verificarOrdenesTecnicoPendientes($user->id, $fkTienda);
+            $pendientesTecnico = AlertaOperativaService::verificarOrdenesTecnicoPendientes($user->id, (int) $fkTienda);
 
             if ($pendientesTecnico) {
                 // Enviar mensaje al teléfono del técnico (personas.telefono)

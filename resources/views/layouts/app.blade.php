@@ -34,13 +34,19 @@
 
             @auth
                 @php
-                    $turnoPendienteBanner = \Illuminate\Support\Facades\DB::table('ArqueoCaja as a')
-                        ->join('cash_registers as cr', 'cr.id', '=', 'a.fkCaja')
-                        ->where('a.user_id', auth()->id())
-                        ->where('a.fkTienda', session('user_fkTienda'))
-                        ->whereRaw("TRIM(UPPER(a.Estatus)) = 'A'")
-                        ->select('a.idArqueoCaja', 'a.created_at', 'cr.Nombre as nombre_caja')
-                        ->first();
+                    $fkTiendaActiva = session('user_fkTienda');
+                    $turnoPendienteBanner = null;
+
+                    if ($fkTiendaActiva) {
+                        $turnoPendienteBanner = \Illuminate\Support\Facades\DB::table('ArqueoCaja as a')
+                            ->join('cash_registers as cr', 'cr.id', '=', 'a.fkCaja')
+                            ->where('a.user_id', auth()->id())
+                            ->where('a.fkTienda', $fkTiendaActiva)
+                            ->where('cr.fkTienda', $fkTiendaActiva)
+                            ->whereRaw("TRIM(UPPER(a.Estatus)) = 'A'")
+                            ->select('a.idArqueoCaja', 'a.created_at', 'cr.Nombre as nombre_caja')
+                            ->first();
+                    }
 
                     $horasAbierta = $turnoPendienteBanner
                         ? \Carbon\Carbon::parse($turnoPendienteBanner->created_at)->diffInHours(now())
@@ -59,6 +65,7 @@
                     </div>
                 @endif
             @endauth
+
 
             <main>
                 @yield('content')
