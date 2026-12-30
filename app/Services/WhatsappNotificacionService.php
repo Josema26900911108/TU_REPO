@@ -218,4 +218,72 @@ class WhatsappNotificacionService
             $this->enviarMensajeTexto($telGerente, $textoWa, $fkTienda, false);
         }
     }
+
+        /**
+     * Envía una imagen (URL pública o Base64) con pie de foto y enlace por WhatsApp.
+     */
+    public function enviarImagenConTexto(string $numeroDestino, string $urlImagen, string $caption, ?int $fkTienda = null): bool
+    {
+        if (!filter_var(env('WHATSAPP_ENABLED', true), FILTER_VALIDATE_BOOLEAN)) {
+            return false;
+        }
+
+        $ctx     = $this->resolverContextoWhatsapp($fkTienda, false);
+        $destino = $this->formatearTelefonoGT($numeroDestino);
+
+        if (empty($destino) || empty($urlImagen)) {
+            return false;
+        }
+
+        $hostRaiz         = 'https://pv-codeerp.' . 'duckdns.org';
+        $evoMediaEndpoint = "{$hostRaiz}/evolution-v2/message/sendMedia/{$ctx['instancia']}";
+        $wahaImgEndpoint  = "{$hostRaiz}/evolution/api/sendImage";
+
+        try {
+            // 1. Intentar por Evolution API v2 (sendMedia)
+            if ($ctx['instancia'] !== 'default') {
+                $respEvo = Http::withoutVerifying()
+                    ->withHeaders([
+                        'apikey'       => $ctx['apikey'],
+                        'Content-Type' => 'application/json',
+                    ])
+                    ->timeout(20)
+                    ->post($evoMediaEndpoint, [
+                        'number'    => $destino,
+                        'mediatype' => 'image',
+                        'mimetype'  => 'image/png',
+                        'caption'   => $caption,
+                        'media'     => $urlImagen,
+                    ]);
+
+                if ($respEvo->successful()) {
+                    return true;
+                }
+            }
+
+            // 2. Respaldo por WAHA (sendImage)
+            $respWaha = Http::withoutVerifying()
+                ->withHeaders([
+                    'X-Api-Key'    => $ctx['apikey'],
+                    'Content-Type' => 'application/json',
+                ])
+                ->timeout(20)
+                ->post($wahaImgEndpoint, [
+                    'session' => 'default',
+                    'chatId'  => "{$destino}@c.us",
+                    'caption' => $caption,
+                    'file'    => [
+                        'url'      => $urlImagen,
+                        'mimetype' => 'image/png',
+                        'filename' => 'promocion.png',
+                    ],
+                ]);
+
+            return $respWaha->successful();
+        } catch (\Throwable $e) {
+            Log::error("Error WhatsApp Media [{$ctx['instancia']} -> {$destino}]: " . $e->getMessage());
+            return false;
+        }
+    }
+
 }

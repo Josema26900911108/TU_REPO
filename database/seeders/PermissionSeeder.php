@@ -56,6 +56,8 @@ class PermissionSeeder extends Seeder
             'ver-salud-negocio',
             'enviar-whatsapp-salud',
             'ver-notificaciones-negocio',
+            'crear-campana-whatsapp',
+            'ver-campana-whatsapp',
 
             // Presupuesto y Control Financiero
             'ver-presupuesto',

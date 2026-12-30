@@ -6,6 +6,7 @@ use App\Http\Controllers\materialmanoobraController;
 use App\Http\Controllers\TecnicoController;
 use Illuminate\Http\Request;
 use App\Http\Controllers\ArqueoCajaController;
+use App\Http\Controllers\CampanaWhatsappController;
 use App\Http\Middleware\VerifyCsrfToken;
 use App\Http\Controllers\CajaRegistradoraController;
 use App\Http\Controllers\categoriaController;
@@ -275,6 +276,14 @@ Route::middleware(['auth'])->group(function () {
 Route::post('/planillas/empleados', [PlanillaHorariosController::class, 'storeEmpleado'])
     ->name('planillas.empleados.store')
     ->middleware('permission:crear-planilla');
+
+
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/whatsapp/campanas', [CampanaWhatsappController::class, 'index'])->name('whatsapp.campanas.index');
+    Route::post('/whatsapp/campanas', [CampanaWhatsappController::class, 'store'])->name('whatsapp.campanas.store');
+    Route::post('/whatsapp/campanas/{id}/procesar-lote', [CampanaWhatsappController::class, 'procesarLote'])->name('whatsapp.campanas.lote');
+});
 
 
 // ============================================================================

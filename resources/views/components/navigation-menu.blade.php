@@ -247,6 +247,13 @@
                     </a>
                 @endcanany
 
+                @canany(['ver-campana-whatsapp', 'crear-campana-whatsapp'])
+                    <a class="nav-link" href="{{ route('whatsapp.campanas.index') }}">
+                        <div class="sb-nav-link-icon"><i class="fab fa-whatsapp"></i></div>
+                        Campañas WhatsApp
+                    </a>
+                @endcanany
+
 
                 @can('ver-categoria')
                 <a class="nav-link" href="{{ route('categorias.index') }}">
