@@ -1,10 +1,11 @@
 @extends('layouts.app')
 
 @section('title', 'Campañas Masivas WhatsApp')
- @vite(['resources/css/app.css', 'resources/js/app.js'])
+
 @push('css')
-<script src="https://cloudflare.com"></script>
+    @vite(['resources/css/app.css', 'resources/js/app.js'])
 @endpush
+
 
 @section('content')
 <div class="container-fluid px-4">
