@@ -76,12 +76,13 @@ public function __construct()
         $queryEjecucion = DB::table('DetalleFolio as df')
             ->join('Folio as f', 'f.idFolio', '=', 'df.fkFolio')
             ->where('f.fkTienda', $fkTienda)
-            ->whereIn('f.EstatusContable', ['C', 'A']) // Cubre Contabilizada ('C') o Activa ('A')
-            ->whereYear(DB::raw('COALESCE(f.FechaContabilizacion, f.FechaContable)'), $anio);
+            ->whereIn('f.EstatusContable', ['C', 'A'])
+            ->whereYear('f.FechaContabilizacion', $anio);
 
         if ($mes > 0) {
-            $queryEjecucion->whereMonth(DB::raw('COALESCE(f.FechaContabilizacion, f.FechaContable)'), $mes);
+            $queryEjecucion->whereMonth('f.FechaContabilizacion', $mes);
         }
+
 
 
         $ejecucionPorCuenta = $queryEjecucion->select(
