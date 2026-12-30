@@ -79,6 +79,7 @@ public function __construct()
             ->where('f.EstatusContable', 'C')
             ->whereYear('f.FechaContabilizacion', $anio);
 
+
         if ($mes > 0) {
             $queryEjecucion->whereMonth('f.FechaContabilizacion', $mes);
         }
