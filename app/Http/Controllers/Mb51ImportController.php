@@ -356,33 +356,77 @@ public function generarReporteJustificacion(Request $request)
             'fecha_fin'    => 'required|date|after_or_equal:fecha_inicio',
         ]);
 
-        $fkTienda = (int) session('user_fkTienda');
-        $file = $request->file('archivo_csv');
-        $ext  = strtolower($file->getClientOriginalExtension());
+        $fkTienda  = (int) session('user_fkTienda');
+        $file      = $request->file('archivo_csv');
+        $ext       = strtolower($file->getClientOriginalExtension());
+        $rutaReal  = $file->getRealPath();
 
         $csvNombre = 'reportes_justificacion/upload_' . uniqid() . '.csv';
+        $destino   = storage_path('app/' . $csvNombre);
+        @mkdir(dirname($destino), 0777, true);
 
-        if (in_array($ext, ['xlsx', 'xls'])) {
-            // Convertir el Excel a CSV en el servidor
-            $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($file->getRealPath());
-            $sheet = $spreadsheet->getActiveSheet();
-            $destino = storage_path('app/' . $csvNombre);
-            @mkdir(dirname($destino), 0777, true);
-            
+        // =================================================================
+        // UNIFICACIÓN DE TODOS LOS FORMATOS (CSV, TXT, XLSX, XLS) A UTF-8
+        // =================================================================
+        if (in_array($ext, ['csv', 'txt'])) {
+            $contenido = file_get_contents($rutaReal);
+
+            // 1. Eliminar BOM UTF-8 si ya lo trae para evitar "\xEF\xBB\xBFMaterial"
+            $contenido = preg_replace('/^\xEF\xBB\xBF/', '', $contenido);
+
+            // 2. Convertir de Windows-1252 / ISO-8859-1 a UTF-8 si tiene acentos latinos en ANSI
+            if (!mb_check_encoding($contenido, 'UTF-8')) {
+                $contenido = mb_convert_encoding($contenido, 'UTF-8', 'Windows-1252');
+            }
+
+            // 3. Detectar delimitador automático (punto y coma, tabulación o coma)
+            $primeraLinea = strtok($contenido, "\r\n");
+            $delimitador  = ',';
+            if (substr_count($primeraLinea, ';') > substr_count($primeraLinea, ',')) {
+                $delimitador = ';';
+            } elseif (substr_count($primeraLinea, "\t") > substr_count($primeraLinea, ',')) {
+                $delimitador = "\t";
+            }
+
+            // 4. Leer filas y reescribir en un CSV estándar separado por comas y UTF-8
+            $tempIn = fopen('php://temp', 'r+');
+            fwrite($tempIn, $contenido);
+            rewind($tempIn);
+
             $out = fopen($destino, 'w');
-            fwrite($out, "\xEF\xBB\xBF"); // BOM UTF-8 para que Excel respete acentos
+            fwrite($out, "\xEF\xBB\xBF");
+
+            while (($row = fgetcsv($tempIn, 0, $delimitador)) !== false) {
+                // Saltar líneas completamente en blanco
+                if (count($row) === 1 && trim((string)$row[0]) === '') {
+                    continue;
+                }
+                $row = array_map(fn($c) => is_string($c) ? trim($c) : $c, $row);
+                fputcsv($out, $row, ',');
+            }
+
+            fclose($tempIn);
+            fclose($out);
+        } else {
+            // Para Excel (.xlsx, .xls)
+            $spreadsheet = \PhpOffice\PhpSpreadsheet\IOFactory::load($rutaReal);
+            $sheet       = $spreadsheet->getActiveSheet();
+
+            $out = fopen($destino, 'w');
+            fwrite($out, "\xEF\xBB\xBF");
+
             foreach ($sheet->toArray() as $row) {
+                if (count(array_filter($row, fn($v) => trim((string)$v) !== '')) === 0) {
+                    continue;
+                }
+                $row = array_map(fn($c) => is_string($c) ? trim($c) : $c, $row);
                 fputcsv($out, $row, ',');
             }
             fclose($out);
-        } else {
-            // Si ya es CSV, se guarda directo
-            $file->storeAs('reportes_justificacion', basename($csvNombre), 'local');
         }
 
         $jobId = 'just_' . uniqid();
 
-        // dispatchSync ejecuta el job en el momento
         \App\Jobs\GenerarReporteJustificacionJob::dispatchSync(
             $jobId,
             $csvNombre,
@@ -392,8 +436,8 @@ public function generarReporteJustificacion(Request $request)
         );
 
         return response()->json([
-            'status'  => 'ok',
-            'job_id'  => $jobId,
+            'status' => 'ok',
+            'job_id' => $jobId,
         ]);
 
     } catch (\Illuminate\Validation\ValidationException $e) {
@@ -402,6 +446,8 @@ public function generarReporteJustificacion(Request $request)
         return response()->json(['error' => 'Error del Servidor: ' . $e->getMessage()], 500);
     }
 }
+
+
 public function progresoReporte($jobId)
 {
     $file = storage_path("app/reportes_justificacion/progress_{$jobId}.json");
