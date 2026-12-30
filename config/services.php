@@ -21,6 +21,13 @@ return [
         'scheme' => 'https',
     ],
 
+    'whatsapp' => [
+        'enabled'        => env('WHATSAPP_ENABLED', false),
+        'admin_phone'    => env('WHATSAPP_ADMIN_PHONE'),
+        'gateway_url'    => env('WHATSAPP_GATEWAY_URL'),
+        'gateway_apikey' => env('WHATSAPP_GATEWAY_APIKEY'),
+    ],
+    
     'postmark' => [
         'token' => env('POSTMARK_TOKEN'),
     ],

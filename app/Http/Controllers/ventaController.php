@@ -318,14 +318,14 @@ public function create()
     })->get();
 
     // Carga de comprobantes parametrizados para Venta Directa (DV)
-    $comprobantes = Comprobante::with('tienda')
-        ->where('fkTienda', $fkTienda)
-        ->where('ClaveVista', 'DV')
-        ->get();
+$ctxCaja      = \App\Services\ArqueoCajaService::obtenerTurnoActivoYComprobantes(Auth::id(), $fkTienda, 'DV');
+$comprobantes = $ctxCaja['comprobantes'];
+$turnoActivo  = $ctxCaja['turnoActivo'];
+
 
         $cuentasContables = CuentaContable::where('fkTienda', $fkTienda)->get();
 
-    return view('venta.create', compact('productos', 'clientes', 'comprobantes', 'cuentasContables'));
+    return view('venta.create', compact('productos', 'clientes', 'comprobantes', 'cuentasContables', 'turnoActivo'));
 
 }
 
@@ -530,10 +530,10 @@ public function posmobileCierre($cliente_id)
     }
 
     // 4. Comprobantes de Venta Directa (DV)
-    $comprobantes = Comprobante::with('tienda')
-        ->where('fkTienda', $fkTienda)
-        ->where('ClaveVista', 'DV')
-        ->get();
+$ctxCaja      = \App\Services\ArqueoCajaService::obtenerTurnoActivoYComprobantes(Auth::id(), $fkTienda, 'DV');
+$comprobantes = $ctxCaja['comprobantes'];
+$turnoActivo  = $ctxCaja['turnoActivo'];
+
 
     $cliente_id = $ventacabecera->first()->cliente_id;
 
@@ -542,7 +542,7 @@ public function posmobileCierre($cliente_id)
         'ventacabecera',
         'idventa',
         'cliente_id',
-        'comprobantes'
+        'comprobantes','ctxCaja','turnoActivo'
     ));
 }
 
@@ -1580,6 +1580,16 @@ if ($formToken && !Cache::add('form_venta_token_' . $formToken, true, 3600)) {
             }
         }
 
+             // ✅ VALIDAR AQUÍ (ANTES DE INSERTAR VENTA O FOLIO)
+        \App\Services\ArqueoCajaService::validarComprobanteContraCajaActiva(
+            (int) $user_id,
+            (int) $fkTienda,
+            $comprobante_id ? (int) $comprobante_id : null,
+            $tipofolio,
+            $arrayidcuenta
+        );
+        
+
         // 1. RECUPERAR O CREAR VENTA
         if ($esVentaDirecta) {
             $comprobantenomenclatura = Comprobante::findOrFail($comprobante_id);
@@ -1589,7 +1599,7 @@ if ($formToken && !Cache::add('form_venta_token_' . $formToken, true, 3600)) {
                 $ultimoNumero = Venta::where('fkTienda', $fkTienda)->lockForUpdate()->count();
                 $numero_comprobante = ($ultimoNumero + 1) . $tipofolio . $comprobantenomenclatura->ClaveVista . $comprobantenomenclatura->id;
             }
-
+   
             $venta = Venta::create([
                 'fecha_hora'         => $request->fecha_hora,
                 'impuesto'           => $request->impuesto,
@@ -1816,9 +1826,22 @@ if ($formToken && !Cache::add('form_venta_token_' . $formToken, true, 3600)) {
             $folio->idFolio
         );
 
+        
+
         DB::commit();
         Cache::forget($lockKey);
-        return redirect()->route('ventas.show', $venta->id)->with('success', 'Cierre de caja exitoso');
+
+        $urlDestino = route('ventas.show', $venta->id);
+
+        if ($request->expectsJson() || $request->ajax()) {
+            return response()->json([
+                'success'     => true,
+                'message'     => 'Cierre de caja exitoso',
+                'redirect_to' => $urlDestino,
+            ]);
+        }
+
+        return redirect($urlDestino)->with('success', 'Cierre de caja exitoso');
 
     } catch (\Exception $e) {
         DB::rollBack();
@@ -1892,10 +1915,9 @@ $fkTienda = session('user_fkTienda');
             $query->where('estado', 1);
         })->get();
 
-        $comprobantes = Comprobante::with('tienda')
-        ->where('fkTienda', $fkTienda)
-        ->where('ClaveVista','DV')
-        ->get();
+$ctxCaja      = \App\Services\ArqueoCajaService::obtenerTurnoActivoYComprobantes(Auth::id(), $fkTienda, 'DV');
+$comprobantes = $ctxCaja['comprobantes'];
+$turnoActivo  = $ctxCaja['turnoActivo'];
 
         $ventacabecera = DB::table('ventas as v')
         ->join('producto_venta as pv', 'pv.venta_id', '=', 'v.id')
@@ -1919,7 +1941,12 @@ $fkTienda = session('user_fkTienda');
         $selectedItemIdcomp=$ventacabecera->first()->comprobante_id ?? null;
         $comprobantenumero=$ventacabecera->first()->numero_comprobante ?? null;
         $idventa=$ventacabecera->first()->idventa ?? null;
-        return view('arqueocaja.ventasdirecta', compact('productos', 'clientes', 'comprobantes','ventacabecera','selectedItemId','selectedItemIdcomp','comprobantenumero','cuentasContables', 'idventa'));
+        $ctxCaja      = \App\Services\ArqueoCajaService::obtenerTurnoActivoYComprobantes(Auth::id(), $fkTienda, 'DV');
+        $comprobantes = $ctxCaja['comprobantes'];
+        $turnoActivo  = $ctxCaja['turnoActivo'];
+
+        return view('arqueocaja.ventasdirecta', compact('productos', 'clientes', 'comprobantes', 'ventacabecera', 'selectedItemId', 'selectedItemIdcomp', 'comprobantenumero', 'cuentasContables', 'idventa', 'turnoActivo'));
+
 
     } else{
         return redirect()->route('login');

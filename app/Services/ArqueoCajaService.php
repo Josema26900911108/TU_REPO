@@ -400,4 +400,163 @@ public static function procesarMovimientoContable(
                 return [null, null, false];
         }
     }
+    /**
+ * Obtiene el turno abierto del usuario en la tienda y filtra los comprobantes compatibles.
+ * - Si hay caja abierta: exige que los comprobantes (con requiere_caja = 1) incluyan
+ *   la cuenta contable asignada a esa caja en detalle_comprobantes.
+ * - Permite comprobantes con requiere_caja = 0 (crédito puro / transferencia directa).
+ * - Si NO hay caja abierta: excluye comprobantes exclusivos de caja (requiere_caja = 1)
+ *   o devuelve los generales según configuración.
+ */
+public static function obtenerTurnoActivoYComprobantes(int $userId, int $fkTienda, string $claveVista): array
+{
+    // 1. Todas las cuentas contables asignadas a cajas físicas en esta tienda
+    $cuentasDeTodasLasCajas = DB::table('cash_registers')
+        ->where('fkTienda', $fkTienda)
+        ->whereNotNull('fkCuentaContable')
+        ->pluck('fkCuentaContable')
+        ->map(fn($id) => (int) $id)
+        ->unique()
+        ->values()
+        ->toArray();
+
+    // 2. Turno abierto del usuario actual
+    $turnoActivo = DB::table('ArqueoCaja as a')
+        ->join('cash_registers as cr', 'cr.id', '=', 'a.fkCaja')
+        ->leftJoin('cuentas_contables as cc', 'cc.id', '=', DB::raw('COALESCE(a.fkCuentaContable, cr.fkCuentaContable)'))
+        ->where('a.user_id', $userId)
+        ->where('a.fkTienda', $fkTienda)
+        ->whereRaw("TRIM(UPPER(a.Estatus)) = 'A'")
+        ->select(
+            'a.*',
+            'cr.Nombre as nombre_caja',
+            DB::raw('COALESCE(a.fkCuentaContable, cr.fkCuentaContable) as cuenta_caja_id'),
+            'cc.formula as cuenta_caja_codigo',
+            'cc.nombre as cuenta_caja_nombre'
+        )
+        ->first();
+
+    $query = \App\Models\Comprobante::with('tienda')
+        ->where('fkTienda', $fkTienda)
+        ->where('ClaveVista', $claveVista)
+        ->where('estado', 1);
+
+    if ($turnoActivo && !empty($turnoActivo->cuenta_caja_id)) {
+        // USUARIO CON CAJA ABIERTA:
+        // Mostrar documentos que toquen SU caja OR documentos que NO toquen ninguna caja (Banco, Crédito, etc.)
+        $miCuentaCajaId = (int) $turnoActivo->cuenta_caja_id;
+
+        $query->where(function ($q) use ($miCuentaCajaId, $cuentasDeTodasLasCajas) {
+            // A) Toca la cuenta contable de MI caja abierta
+            $q->whereExists(function ($sub) use ($miCuentaCajaId) {
+                $sub->select(DB::raw(1))
+                    ->from('detalle_comprobantes as dc')
+                    ->whereColumn('dc.fkComprobante', 'comprobantes.id')
+                    ->where('dc.fkCuentaContable', $miCuentaCajaId);
+            });
+
+            // B) NO toca ninguna cuenta de caja (ej. Banco, Crédito, etc.)
+            if (!empty($cuentasDeTodasLasCajas)) {
+                $q->orWhereNotExists(function ($sub) use ($cuentasDeTodasLasCajas) {
+                    $sub->select(DB::raw(1))
+                        ->from('detalle_comprobantes as dc')
+                        ->whereColumn('dc.fkComprobante', 'comprobantes.id')
+                        ->whereIn('dc.fkCuentaContable', $cuentasDeTodasLasCajas);
+                });
+            }
+        });
+    } else {
+        // USUARIO SIN CAJA ABIERTA:
+        // Mostrar solo documentos que NO toquen ninguna cuenta de caja (Banco, Crédito, etc.)
+        if (!empty($cuentasDeTodasLasCajas)) {
+            $query->whereNotExists(function ($sub) use ($cuentasDeTodasLasCajas) {
+                $sub->select(DB::raw(1))
+                    ->from('detalle_comprobantes as dc')
+                    ->whereColumn('dc.fkComprobante', 'comprobantes.id')
+                    ->whereIn('dc.fkCuentaContable', $cuentasDeTodasLasCajas);
+            });
+        }
+    }
+
+    return [
+        'turnoActivo'  => $turnoActivo,
+        'comprobantes' => $query->get(),
+    ];
+}
+
+
+/**
+ * Valida en backend que el documento/folio enviado corresponda a la cuenta de la caja activa.
+ */
+public static function validarComprobanteContraCajaActiva(
+    int $userId,
+    int $fkTienda,
+    ?int $comprobanteId,
+    string $tipoFolio = 'A',
+    array $arrayIdCuenta = []
+): void {
+    $cuentasDeTodasLasCajas = DB::table('cash_registers')
+        ->where('fkTienda', $fkTienda)
+        ->whereNotNull('fkCuentaContable')
+        ->pluck('fkCuentaContable')
+        ->map(fn($id) => (int) $id)
+        ->unique()
+        ->values()
+        ->toArray();
+
+    if (empty($cuentasDeTodasLasCajas)) {
+        return;
+    }
+
+    $turnoActivo = DB::table('ArqueoCaja as a')
+        ->join('cash_registers as cr', 'cr.id', '=', 'a.fkCaja')
+        ->leftJoin('cuentas_contables as cc', 'cc.id', '=', DB::raw('COALESCE(a.fkCuentaContable, cr.fkCuentaContable)'))
+        ->where('a.user_id', $userId)
+        ->where('a.fkTienda', $fkTienda)
+        ->whereRaw("TRIM(UPPER(a.Estatus)) = 'A'")
+        ->select(
+            'cr.Nombre as nombre_caja',
+            DB::raw('COALESCE(a.fkCuentaContable, cr.fkCuentaContable) as cuenta_caja_id'),
+            'cc.formula as cuenta_caja_codigo',
+            'cc.nombre as cuenta_caja_nombre'
+        )
+        ->first();
+
+    $cuentasDelAsiento = ($tipoFolio === 'F')
+        ? array_map('intval', $arrayIdCuenta)
+        : ($comprobanteId
+            ? DB::table('detalle_comprobantes')
+                ->where('fkComprobante', $comprobanteId)
+                ->pluck('fkCuentaContable')
+                ->map(fn($id) => (int) $id)
+                ->toArray()
+            : []);
+
+    // Cuentas de caja presentes en el documento/asiento enviado
+    $cajasTocadasPorAsiento = array_intersect($cuentasDelAsiento, $cuentasDeTodasLasCajas);
+
+    // Si el documento NO toca ninguna cuenta de caja (ej. Banco o Crédito), siempre es válido
+    if (empty($cajasTocadasPorAsiento)) {
+        return;
+    }
+
+    // Si toca una cuenta de caja pero el usuario NO tiene turno abierto -> bloquear
+    if (!$turnoActivo || empty($turnoActivo->cuenta_caja_id)) {
+        throw new \Exception(
+            "Este documento afecta una cuenta de Caja Registradora, pero no tienes ningún turno de caja abierto."
+        );
+    }
+
+    // Si toca una cuenta de caja que NO corresponde a la caja abierta del usuario -> bloquear
+    $miCuentaCajaId = (int) $turnoActivo->cuenta_caja_id;
+    foreach ($cajasTocadasPorAsiento as $cuentaTocada) {
+        if ((int) $cuentaTocada !== $miCuentaCajaId) {
+            throw new \Exception(
+                "Bloqueo de seguridad: El documento afecta la cuenta de OTRA caja y tú tienes abierta {$turnoActivo->nombre_caja} ({$turnoActivo->cuenta_caja_codigo} - {$turnoActivo->cuenta_caja_nombre})."
+            );
+        }
+    }
+}
+
+
 }

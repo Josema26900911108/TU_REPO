@@ -180,6 +180,10 @@ $compras = Compra::with('comprobante', 'proveedore.persona', 'tienda')
     });
     // ==============================================================================
 
+    $ctxCaja      = \App\Services\ArqueoCajaService::obtenerTurnoActivoYComprobantes(Auth::id(), $fkTienda, 'DC');
+$comprobantes = $ctxCaja['comprobantes'];
+$turnoActivo  = $ctxCaja['turnoActivo'];
+
     // Añadidas las tres variables al compact final
     return view('compra.create', compact(
         'cuentasContables',
@@ -188,7 +192,7 @@ $compras = Compra::with('comprobante', 'proveedore.persona', 'tienda')
         'productos',
         'marcas',
         'presentaciones',
-        'categorias'
+        'categorias','ctxCaja','turnoActivo'
     ));
 }
 
@@ -260,6 +264,15 @@ public function store(StoreCompraRequest $request)
                 throw new \Exception("El folio contable está descuadrado: Debe (Q. {$sumaDebe}) vs Haber (Q. {$sumaHaber}).");
             }
         }
+
+        \App\Services\ArqueoCajaService::validarComprobanteContraCajaActiva(
+    (int) $userId,
+    (int) $fkTienda,
+    $comprobante_id ? (int) $comprobante_id : null,
+    $tipofolio ?? 'A',
+    $arrayidcuenta ?? []
+);
+
 
         // 2. Llenar tabla compras
         $compra = Compra::create([

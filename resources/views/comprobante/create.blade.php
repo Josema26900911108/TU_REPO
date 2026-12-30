@@ -96,6 +96,18 @@
                         @enderror
                     </div>
 
+                    <div class="col-md-4">
+                        <label for="requiere_caja" class="form-label">¿Afecta Caja Activa?</label>
+                        <select name="requiere_caja" id="requiere_caja" class="form-select">
+                            <option value="1" {{ old('requiere_caja', $comprobante->requiere_caja ?? 1) == 1 ? 'selected' : '' }}>
+                                Sí (Exige cuenta de la caja abierta)
+                            </option>
+                            <option value="0" {{ old('requiere_caja', $comprobante->requiere_caja ?? 1) == 0 ? 'selected' : '' }}>
+                                No (Crédito / Transferencia directa)
+                            </option>
+                        </select>
+                    </div>
+
 
                     <!---Documento---->
                     <div class="row mb-4">

@@ -20,6 +20,11 @@ class Kernel extends ConsoleKernel
         $schedule->command('queue:work --stop-when-empty --timeout=0 --memory=1024')
                  ->everyFiveMinutes()
                  ->withoutOverlapping();
+
+                  $schedule->command('negocio:verificar-salud')->dailyAt('08:00');
+                  $schedule->command('suscripciones:verificar-diario')->dailyAt('08:00');
+                  $schedule->command('alertas:verificar-turnos')->everyFifteenMinutes();
+
     }
 
     /**

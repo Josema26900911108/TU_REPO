@@ -37,13 +37,29 @@ class LoteVencimientoNotification extends Notification
             ->action('Ver Inventario', url('/productos'));
     }
 
-    public function toArray($notifiable): array
+        public function toArray(object $notifiable): array
     {
+        $fkTienda = (int) ($this->movimiento->fkTienda ?? session('user_fkTienda'));
+        $mensaje  = "Intento fallido de salida por {$this->usuario->name}. Material ID: {$this->movimiento->fkMateriales}, Cantidad solicitada: {$this->movimiento->cantidad}.";
+
+        if ($fkTienda > 0) {
+            (new \App\Services\WhatsappNotificacionService())->notificarTienda(
+                $fkTienda,
+                'stock_insuf_' . ($this->movimiento->id ?? uniqid()),
+                'danger',
+                'Alerta: Intento de Salida sin Stock',
+                $mensaje,
+                url('/productos')
+            );
+        }
+
         return [
-            'titulo' => 'Alerta de Vencimiento',
-            'mensaje' => "El lote #{$this->lote->numero_lote} vence el {$this->lote->fecha_vencimiento}",
-            'lote_id' => $this->lote->id,
-            'tipo' => 'vencimiento'
+            'mensaje'     => 'Intento fallido de salida: ' . $this->usuario->name,
+            'producto_id' => $this->movimiento->fkMateriales,
+            'cantidad'    => $this->movimiento->cantidad,
+            'tipo'        => $this->movimiento->clase_movimiento
         ];
     }
+
+
 }

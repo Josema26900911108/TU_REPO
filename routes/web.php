@@ -11,15 +11,21 @@ use App\Http\Controllers\CajaRegistradoraController;
 use App\Http\Controllers\categoriaController;
 use App\Http\Controllers\clienteController;
 use App\Http\Controllers\compraController;
+use App\Http\Controllers\SuscripcionCambioPlanController;
 use App\Http\Controllers\homeController;
+use App\Http\Controllers\PlanillaHorariosController;
 use App\Http\Controllers\loginController;
 use App\Http\Controllers\logoutController;
 use App\Http\Controllers\marcaController;
 use App\Http\Controllers\presentacioneController;
+use App\Http\Controllers\PlanesSaasController;
 use App\Http\Controllers\ProductoController;
+use App\Http\Controllers\SuscripcionController;
 use App\Http\Controllers\profileController;
+use App\Http\Controllers\WhatsappTiendaController;
 use App\Http\Controllers\proveedorController;
 use App\Http\Controllers\roleController;
+use App\Http\Controllers\SaludNegocioController;
 use App\Http\Controllers\userController;
 use App\Http\Controllers\BancoController;
 use App\Http\Controllers\ventaController;
@@ -79,6 +85,7 @@ use App\Models\ReglaPrecio;
 use App\Http\Controllers\LegalController;
 use App\Http\Controllers\ConciliacionController;
 use App\Models\Banco;
+use App\Models\NotificacionSistema;
 /*
 |--------------------------------------------------------------------------
 | Web Routes
@@ -127,9 +134,7 @@ Route::resources([
     'rutas'=>RutaCicloController::class,
     'piloto'=>PilotoDespachoController::class,
     'legal'=>LegalController::class,
-    'conciliacion'=>ConciliacionController::class,
     'bancos'=>BancoController::class,
-    'presupuesto'=>PresupuestoController::class,
 ]);
 // ============================================================================
 // concileacion: modulo para validar que todas las manos de obras sean pagadas de forma correcta validando lo interno y lo externo a pagarse finalmente
@@ -158,9 +163,52 @@ Route::middleware(['auth'])->group(function () {
 
 });
 
+Route::middleware(['auth'])->group(function () {
+    Route::get('/salud-negocio', [App\Http\Controllers\SaludNegocioController::class, 'index'])->name('reportes.salud_negocio');
+    Route::post('/salud-negocio/notificacion/{id}/leida', [App\Http\Controllers\SaludNegocioController::class, 'marcarNotificacionLeida'])->name('notificaciones.leida');
+    Route::post('/salud-negocio/whatsapp-cliente', [App\Http\Controllers\SaludNegocioController::class, 'enviarWhatsappCliente'])->name('salud.whatsapp.cliente');
+    
+});
+
+    // Configuración del Árbol Financiero y Nivel de Tienda
+    Route::get('/salud-negocio/arbol', [SaludNegocioController::class, 'arbolIndex'])->name('salud.arbol.index');
+    Route::post('/salud-negocio/arbol/nodo', [SaludNegocioController::class, 'arbolCrearNodo'])->name('salud.arbol.nodo.store');
+    Route::post('/salud-negocio/arbol/asignar-cuentas', [SaludNegocioController::class, 'arbolAsignarCuentas'])->name('salud.arbol.asignar');
+    Route::delete('/salud-negocio/arbol/cuenta/{id}', [SaludNegocioController::class, 'arbolQuitarCuenta'])->name('salud.arbol.cuenta.destroy');
+    Route::post('/salud-negocio/nivel-tienda', [SaludNegocioController::class, 'actualizarNivelTienda'])->name('salud.nivel.update');
+
+    Route::get('/salud-negocio/corporativo', [SaludNegocioController::class, 'corporativoIndex'])
+        ->name('salud.corporativo');       
+
 
 Route::get('/privacidad', [LegalController::class, 'privacidad'])->name('legal.privacidad');
 Route::get('/terminos-y-condiciones', [LegalController::class, 'terminos'])->name('legal.terminos');
+
+// Administrador SaaS: Gestión del Árbol de Planes y Preciario (USD)
+Route::middleware(['auth', 'permission:administrar-suscripciones-saas'])->group(function () {
+    Route::get('/admin/planes-preciario', [PlanesSaasController::class, 'adminPreciario'])
+        ->name('saas.planes.admin');
+    Route::post('/admin/planes-preciario/nodo', [PlanesSaasController::class, 'guardarNodo'])
+        ->name('saas.planes.nodo.store');
+    Route::delete('/admin/planes-preciario/nodo/{id}', [PlanesSaasController::class, 'eliminarNodo'])
+        ->name('saas.planes.nodo.destroy');
+
+});
+
+// Dueño de Negocio: Configurador interactivo de su Plan y Add-ons en USD
+Route::middleware(['auth', 'permission:gestionar-mi-suscripcion'])->group(function () {
+    Route::get('/mi-suscripcion/configurar-plan', [PlanesSaasController::class, 'configuradorCliente'])
+        ->name('saas.planes.configurador');
+    Route::post('/mi-suscripcion/configurar-plan', [PlanesSaasController::class, 'guardarConfiguracionTienda'])
+        ->name('saas.planes.guardar');
+
+    Route::post('/admin/planes-preciario/importar', [PlanesSaasController::class, 'importarCsv'])
+        ->name('saas.planes.importar');
+    Route::get('/admin/planes-preciario/formato-csv', [PlanesSaasController::class, 'descargarFormatoCsv'])
+        ->name('saas.planes.formato');
+
+});
+
 
 // ============================================================================
 // RUTAS: CENTROS (CONFIGURACIÓN REPARADA)
@@ -171,6 +219,62 @@ Route::post('centrosstore', [centroController::class, 'store'])->name('centros.s
 Route::get('/centros', [centroController::class, 'index'])->name('centro.index');
 Route::get('/panelcentros', [centroController::class, 'index'])->name('centros.index');
 
+Route::middleware(['auth', 'permission:ver-produccion-tecnicos'])->group(function () {
+    Route::get('/produccion-tecnicos', [TecnicoController::class, 'produccionGeneral'])
+        ->name('tecnicos.produccion.general');
+});
+
+Route::middleware(['auth', 'permission:ver-conciliacion-financiera'])->group(function () {
+    Route::match(['get', 'post'], '/conciliacion/resumen', [ConciliacionController::class, 'resumenGerencial'])
+        ->name('conciliacion.resumen');
+});
+
+// Después va el resource de conciliacion
+Route::resource('conciliacion', ConciliacionController::class);
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/suscripciones/pdf/{id}', [SuscripcionController::class, 'descargarPdfCobro'])
+        ->name('suscripcion.pdf');
+
+    Route::get('/suscripciones/auditoria-permisos/csv/{fkTienda?}', [PlanesSaasController::class, 'exportarMatrizPermisosTiendaCsv'])
+        ->name('saas.planes.auditoria.csv');
+});
+
+Route::middleware(['auth', 'permission:gestionar-mi-suscripcion'])->group(function () {
+    Route::get('/mi-suscripcion', [SuscripcionController::class, 'clienteIndex'])->name('suscripcion.cliente');
+    Route::post('/mi-suscripcion/subir', [SuscripcionController::class, 'subirComprobante'])->name('suscripcion.subir');
+});
+
+Route::middleware(['auth', 'permission:administrar-suscripciones-saas'])->group(function () {
+    Route::get('/admin/suscripciones', [SuscripcionController::class, 'adminIndex'])->name('suscripcion.admin');
+    Route::post('/admin/suscripciones/emitir', [SuscripcionController::class, 'emitirCobro'])->name('suscripcion.emitir');
+    Route::post('/admin/suscripciones/{id}/validar', [SuscripcionController::class, 'validarPago'])->name('suscripcion.validar');
+    Route::post('/admin/suscripciones/tienda/{idTienda}/estatus', [SuscripcionController::class, 'cambiarEstatusTienda'])->name('suscripcion.tienda.estatus');
+    Route::post('/admin/suscripciones/tienda/{idTienda}/trial', [SuscripcionController::class, 'asignarTrialNegociado'])
+    ->name('suscripcion.tienda.trial');    
+});
+
+Route::post('/admin/suscripciones/tipo-cambio', [SuscripcionController::class, 'actualizarTipoCambio'])
+    ->name('suscripcion.tipocambio.update');
+
+Route::post('/admin/suscripciones/sincronizar-banrural', [SuscripcionController::class, 'sincronizarTipoCambioBanrural'])
+    ->name('suscripcion.tipocambio.banrural');
+
+
+Route::middleware(['auth'])->group(function () {
+    Route::get('/whatsapp/vincular', [App\Http\Controllers\WhatsappTiendaController::class, 'index'])
+        ->name('whatsapp.tienda.index');
+    Route::post('/whatsapp/vincular/qr', [App\Http\Controllers\WhatsappTiendaController::class, 'generarQr'])
+        ->name('whatsapp.tienda.qr');
+    Route::get('/whatsapp/vincular/estado', [App\Http\Controllers\WhatsappTiendaController::class, 'verificarEstado'])
+        ->name('whatsapp.tienda.estado');
+    Route::post('/whatsapp/vincular/desconectar', [App\Http\Controllers\WhatsappTiendaController::class, 'desconectar'])
+        ->name('whatsapp.tienda.desconectar');
+});
+
+Route::post('/planillas/empleados', [PlanillaHorariosController::class, 'storeEmpleado'])
+    ->name('planillas.empleados.store')
+    ->middleware('permission:crear-planilla');
 
 
 // ============================================================================
@@ -677,6 +781,49 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/comprobante-liquidacion-tecnico-pdf/{id}', [pagotecnicoController::class, 'imprimirPdfPago'])->name('pagotecnico.pdf');
     Route::get('/mis-pagos-tecnico', [pagotecnicoController::class, 'misPagosTecnico'])->name('pagotecnico.mios');
     Route::post('/mis-pagos-tecnico/aceptar/{id}', [pagotecnicoController::class, 'aceptarPagoTecnico'])->name('pagotecnico.aceptar');
+});
+
+
+
+Route::middleware(['auth'])->group(function () {
+    // Panel principal de Planilla, Horarios y Vacaciones
+    Route::get('/planillas', [PlanillaHorariosController::class, 'index'])->name('planillas.index');
+
+    // Catálogo de Turnos y Asignación Dinámica de Horarios
+    Route::post('/planillas/turnos', [PlanillaHorariosController::class, 'storeTurno'])->name('planillas.turnos.store');
+    Route::post('/planillas/asignar-horario', [PlanillaHorariosController::class, 'asignarHorario'])->name('planillas.horarios.asignar');
+    Route::post('/planillas/asistencia', [PlanillaHorariosController::class, 'registrarAsistencia'])->name('planillas.asistencia.store');
+
+    // Configuración Salarial y Vacaciones
+    Route::post('/planillas/config-salarial', [PlanillaHorariosController::class, 'guardarConfigSalarial'])->name('planillas.config.store');
+    Route::post('/planillas/vacaciones', [PlanillaHorariosController::class, 'solicitarVacaciones'])->name('planillas.vacaciones.store');
+    Route::post('/planillas/vacaciones/{id}/aprobar', [PlanillaHorariosController::class, 'aprobarVacaciones'])->name('planillas.vacaciones.aprobar');
+
+    // Generación, Edición de Bonos/Descuentos y Contabilización de Planilla
+    Route::post('/planillas/generar', [PlanillaHorariosController::class, 'generar'])->name('planillas.generar');
+    Route::get('/planillas/{id}', [PlanillaHorariosController::class, 'show'])->name('planillas.show');
+    Route::post('/planillas/detalle/{id}/actualizar', [PlanillaHorariosController::class, 'actualizarDetalle'])->name('planillas.detalle.update');
+    Route::post('/planillas/{id}/contabilizar', [PlanillaHorariosController::class, 'contabilizar'])->name('planillas.contabilizar');
+});
+
+
+
+Route::middleware(['auth'])->group(function () {
+    // Vista de gestión de suscripción, tramos de uso y facturas de prorrateo
+    Route::get('/suscripciones/prorrateo', [SuscripcionCambioPlanController::class, 'index'])
+        ->name('suscripciones.prorrateo.index');
+
+    // Simulación AJAX previa al cambio de plan (devuelve desglose por días)
+    Route::post('/suscripciones/{id}/simular-cambio', [SuscripcionCambioPlanController::class, 'simularCambio'])
+        ->name('suscripciones.simularCambio');
+
+    // Ejecutar el cambio de plan y generar factura/nota de ajuste
+    Route::post('/suscripciones/{id}/ejecutar-cambio', [SuscripcionCambioPlanController::class, 'ejecutarCambio'])
+        ->name('suscripciones.ejecutarCambio');
+
+    // Marcar factura de prorrateo como pagada
+    Route::post('/suscripciones/facturas/{id}/pagar', [SuscripcionCambioPlanController::class, 'marcarFacturaPagada'])
+        ->name('suscripciones.facturas.pagar');
 });
 
 

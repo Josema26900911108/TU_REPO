@@ -60,6 +60,7 @@ class TecnicoController extends Controller
         $this->middleware('permission:crear-tecnico', ['only' => ['create', 'store', 'exist']]);
         $this->middleware('permission:editar-tecnico', ['only' => ['edit', 'update']]);
         $this->middleware('permission:eliminar-tecnico', ['only' => ['destroy']]);
+        $this->middleware('permission:ver-produccion-tecnicos', ['only' => ['produccionGeneral']]);
 
     }
     public function boot(): void
@@ -1674,61 +1675,92 @@ $lockKey = 'tecnico_create' . auth()->id();
 
         try {
 
-            DB::beginTransaction();
-         // Procesar imagen y convertir a BLOB
-        $file = $request->file('image');
-        $manager = new ImageManager(new Driver());
+ DB::beginTransaction();
 
-        $image = $manager->read($file->getPathname())
-                         ->resize(800, 800, function ($constraint) {
-                             $constraint->aspectRatio();
-                             $constraint->upsize();
-                         });
+$fkTienda      = session('user_fkTienda');
+$tiendaDestino = $request->tienda ?? $fkTienda;
 
-        // Convertir a WebP y obtener como cadena binaria
-        $webpEncoder = new WebpEncoder(quality: 80);
-        $imageBlob = $image->encode($webpEncoder);
+// Procesar imagen y convertir a BLOB
+$file    = $request->file('image');
+$manager = new ImageManager(new Driver());
 
-        // Crear persona
-        $persona = Persona::create([
-            'razon_social' => $request->razon_social,
-            'direccion' => $request->direccion,
-            'tipo_persona' => $request->tipo_persona,
-            'estado' => 1,
-            'documento_id' => $request->documento_id,
-            'numero_documento' => $request->numero_documento,
-            'telefono' => $request->telefono,
-            'created_at' => now()
-        ]);
+$image = $manager->read($file->getPathname())
+    ->resize(800, 800, function ($constraint) {
+        $constraint->aspectRatio();
+        $constraint->upsize();
+    });
+
+$webpEncoder = new WebpEncoder(quality: 80);
+$imageBlob   = $image->encode($webpEncoder);
+
+// 1. Crear persona
+$persona = Persona::create([
+    'razon_social'     => $request->razon_social,
+    'direccion'        => $request->direccion,
+    'tipo_persona'     => $request->tipo_persona,
+    'estado'           => 1,
+    'documento_id'     => $request->documento_id,
+    'numero_documento' => $request->numero_documento,
+    'telefono'         => $request->telefono,
+    'created_at'       => now(),
+]);
+
+// 2. Crear usuario
+$fieldHash = Hash::make($request->password);
+$request->merge(['password' => $fieldHash]);
+
+$user = User::create([
+    'fkTienda'   => $tiendaDestino,
+    'logo'       => $imageBase64 ?? null,
+    'name'       => $request->razon_social,
+    'email'      => $request->email,
+    'password'   => $fieldHash,
+    'created_at' => now(),
+]);
+
+$user->assignRole($request->role);
+
+// 3. Crear técnico guardando la instancia en $tecnico y vinculando fkuser + en_planilla
+$enPlanilla = $request->boolean('en_planilla') ? 1 : 0;
+
+$tecnico = $persona->tecnico()->create([
+    'fkpersona'    => $persona->id,
+    'fkuser'       => $user->id,
+    'nombre'       => $persona->razon_social,
+    'fkTienda'     => $tiendaDestino,
+    'codigo'       => $request->numero_eta,
+    'especialidad' => $request->especialidad,
+    'logo'         => $imageBlob,
+    'en_planilla'  => $enPlanilla,
+]);
+
+// 4. Si ingresa a planilla, registrar en empleados
+if ($enPlanilla === 1) {
+    DB::table('empleados')->updateOrInsert(
+        [
+            'fkpersona' => $persona->id,
+            'fkTienda'  => $tiendaDestino,
+        ],
+        [
+            'fkuser'                     => $user->id,
+            'fktecnico'                  => $tecnico->id,
+            'codigo_empleado'            => $tecnico->codigo ?: ('EMP-' . str_pad($persona->id, 4, '0', STR_PAD_LEFT)),
+            'puesto'                     => 'Técnico ' . ($tecnico->especialidad ?: 'General'),
+            'fecha_ingreso'              => $request->input('fecha_ingreso', now()->toDateString()),
+            'numero_afiliacion_igss'     => $request->input('numero_afiliacion_igss'),
+            'salario_base_mensual'       => $request->input('salario_base_mensual', 3500.00),
+            'bonificacion_incentivo'     => $request->input('bonificacion_incentivo', 250.00),
+            'aplica_igss'                => 1,
+            'tipo_pago'                  => 'QUINCENAL',
+            'dias_vacaciones_acumulados' => 15.00,
+            'estado'                     => 1,
+            'updated_at'                 => now(),
+            'created_at'                 => now(),
+        ]
+    );
+}
 
 
-    //creacion de tecnico
-            $persona->tecnico()->create([
-                'fkpersona' => $persona->id,
-                'nombre' => $persona->razon_social,
-                'fkTienda' => $request->tienda,
-                'codigo' => $request->numero_eta,
-                'especialidad' => $request->especialidad,
-                'logo' => $imageBlob
-            ]);
-
-            //Encriptar contraseña
-            $fieldHash = Hash::make($request->password);
-            //Modificar el valor de password en nuestro request
-            $request->merge(['password' => $fieldHash]);
-
-            //Crear usuario
-            $user = User::create(array_merge([
-                'fkTienda' => $request->tienda,
-                'logo'=>$imageBase64??null,
-                'name' => $request->razon_social,
-                'email' => $request->email,
-                'password'=> $request->password,
-                'created_at'=>now()
-                ]));
-
-            //Asignar su rol
-            $user->assignRole($request->role);
 
             usuariotienda::create(array_merge([
                 'fkUsuario'=>$user->id,
@@ -5053,5 +5085,124 @@ public function guardarFirmaRapida(Request $request)
         return back()->with('error', 'Error al procesar la baja: ' . $e->getMessage());
     }
 }
+       public function produccionGeneral(Request $request)
+    {
+        if (!Auth::check()) {
+            return redirect()->route('login');
+        }
+
+        $fkTienda    = (int) session('user_fkTienda');
+        $fechaInicio = $request->input('fecha_inicio', now()->startOfMonth()->toDateString());
+        $fechaFin    = $request->input('fecha_fin', now()->endOfMonth()->toDateString());
+        $tecnicoId   = $request->input('tecnico_id');
+        $estatusFiltro = $request->input('estatus');
+
+
+        // Listado de técnicos de la tienda usando t.fkpersona -> personas.id
+        $tecnicosLista = DB::table('tecnico as t')
+            ->leftJoin('personas as p', 'p.id', '=', 't.fkpersona')
+            ->where('t.fkTienda', $fkTienda)
+            ->select(
+                't.id as tecnico_id',
+                't.codigo',
+                DB::raw("COALESCE(NULLIF(p.razon_social, ''), CONCAT('Técnico #', t.id)) as nombre")
+            )
+            ->orderBy('nombre')
+            ->get();
+
+        // Centros disponibles en movimientos de la tienda
+        $centrosLista = DB::table('movimientomateriales')
+            ->where('fkTienda', $fkTienda)
+            ->whereNotNull('CENTRO')
+            ->where('CENTRO', '<>', '')
+            ->distinct()
+            ->pluck('CENTRO');
+
+        // Subconsulta de materiales / mano de obra valorizada por expediente
+        $subMovs = DB::table('movimientomateriales')
+            ->where('fkTienda', $fkTienda)
+            ->whereNotNull('fkExpediente')
+            ->groupBy('fkExpediente')
+            ->select(
+                'fkExpediente',
+                DB::raw('MAX(CENTRO) as centro'),
+                DB::raw('COUNT(id) as items_count'),
+                DB::raw('COALESCE(SUM(COALESCE(COSTO, 0) * COALESCE(cantidad, 1)), 0) as valor_operado')
+            );
+
+        // Consolidado de producción por técnico
+        $produccionTecnicos = DB::table('expedientetecnico as et')
+            ->leftJoin('tecnico as t', 't.id', '=', 'et.fkTecnico')
+            ->leftJoin('personas as p', 'p.id', '=', 't.fkpersona')
+            ->leftJoinSub($subMovs, 'mm', fn($j) => $j->on('mm.fkExpediente', '=', 'et.id'))
+            ->where('et.fkTienda', $fkTienda)
+            ->whereNotNull('et.fkTecnico')
+            ->whereBetween(DB::raw('DATE(COALESCE(et.FECHAINSTALACION, et.created_at))'), [$fechaInicio, $fechaFin])
+            ->when($tecnicoId, fn($q) => $q->where('et.fkTecnico', (int) $tecnicoId))
+            ->when($estatusFiltro === 'cerradas', fn($q) => $q->whereRaw("UPPER(COALESCE(et.ESTATUS, '')) IN ('C','CERRADA','FINALIZADA','LIQUIDADA','COMPLETADA','1')"))
+            ->when($estatusFiltro === 'pendientes', fn($q) => $q->whereRaw("UPPER(COALESCE(et.ESTATUS, '')) NOT IN ('C','CERRADA','FINALIZADA','LIQUIDADA','COMPLETADA','1')"))
+
+            ->groupBy('et.fkTecnico')
+            ->select(
+                'et.fkTecnico as user_id',
+                DB::raw("MAX(COALESCE(NULLIF(p.razon_social, ''), CONCAT('Técnico #', et.fkTecnico))) as tecnico_nombre"),
+                DB::raw("MAX(t.codigo) as tecnico_codigo"),
+                DB::raw("MAX(t.especialidad) as especialidad"),
+                DB::raw("MAX(COALESCE(mm.centro, t.codigo)) as centro_asignado"),
+                DB::raw("COUNT(DISTINCT et.id) as total_ordenes"),
+                DB::raw("COUNT(DISTINCT CASE WHEN UPPER(COALESCE(et.ESTATUS, '')) IN ('C','CERRADA','FINALIZADA','LIQUIDADA','COMPLETADA','1') THEN et.id END) as ordenes_cerradas"),
+                DB::raw("COALESCE(SUM(mm.items_count), 0) as items_operados"),
+                DB::raw("COALESCE(SUM(mm.valor_operado), 0) as monto_mano_obra")
+            )
+            ->orderByDesc('total_ordenes')
+            ->get()
+            ->map(function ($row) {
+                $row->eficiencia_cierre = $row->total_ordenes > 0
+                    ? round(($row->ordenes_cerradas / $row->total_ordenes) * 100, 1)
+                    : 0;
+                $row->promedio_items = $row->total_ordenes > 0
+                    ? round($row->items_operados / $row->total_ordenes, 1)
+                    : 0;
+                return $row;
+            });
+
+        // Últimas órdenes operadas
+        $ultimasOrdenes = DB::table('expedientetecnico as et')
+            ->leftJoin('tecnico as t', 't.id', '=', 'et.fkTecnico')
+            ->leftJoin('personas as p', 'p.id', '=', 't.fkpersona')
+            ->leftJoinSub($subMovs, 'mm', fn($j) => $j->on('mm.fkExpediente', '=', 'et.id'))
+            ->where('et.fkTienda', $fkTienda)
+            ->whereNotNull('et.fkTecnico')
+            ->whereBetween(DB::raw('DATE(COALESCE(et.FECHAINSTALACION, et.created_at))'), [$fechaInicio, $fechaFin])
+            ->when($tecnicoId, fn($q) => $q->where('et.fkTecnico', (int) $tecnicoId))
+            ->when($estatusFiltro === 'cerradas', fn($q) => $q->whereRaw("UPPER(COALESCE(et.ESTATUS, '')) IN ('C','CERRADA','FINALIZADA','LIQUIDADA','COMPLETADA','1')"))
+            ->when($estatusFiltro === 'pendientes', fn($q) => $q->whereRaw("UPPER(COALESCE(et.ESTATUS, '')) NOT IN ('C','CERRADA','FINALIZADA','LIQUIDADA','COMPLETADA','1')"))
+
+            ->select(
+                'et.id',
+                'et.Orden',
+                'et.NOMBRECLIENTE',
+                DB::raw("COALESCE(NULLIF(p.razon_social, ''), CONCAT('Técnico #', et.fkTecnico)) as tecnico"),
+                DB::raw("COALESCE(mm.centro, t.codigo) as centro"),
+                DB::raw('COALESCE(mm.items_count, 0) as materiales_usados'),
+                DB::raw("COALESCE(et.ESTATUS, 'Pendiente') as estatus"),
+                DB::raw('COALESCE(et.FECHAINSTALACION, et.created_at) as ultima_actividad')
+            )
+            ->orderByDesc('ultima_actividad')
+            ->limit(25)
+            ->get();
+
+        $totales = [
+            'ordenes'   => $produccionTecnicos->sum('total_ordenes'),
+            'cerradas'  => $produccionTecnicos->sum('ordenes_cerradas'),
+            'mano_obra' => $produccionTecnicos->sum('monto_mano_obra'),
+            'tecnicos'  => $produccionTecnicos->count(),
+        ];
+
+        return view('tecnico.produccion_general', compact(
+            'produccionTecnicos', 'ultimasOrdenes', 'tecnicosLista',
+            'fechaInicio', 'fechaFin', 'tecnicoId', 'estatusFiltro', 'totales'
+        ));
+    }
 
 }

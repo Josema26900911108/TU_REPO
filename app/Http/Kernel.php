@@ -37,6 +37,7 @@ class Kernel extends HttpKernel
             \App\Http\Middleware\VerifyCsrfToken::class,
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
             \App\Http\Middleware\UserStoreMiddleware::class,
+            \App\Http\Middleware\VerificarSuscripcionTienda::class,
         ],
 
         'api' => [
@@ -66,6 +67,6 @@ class Kernel extends HttpKernel
         'verified' => \Illuminate\Auth\Middleware\EnsureEmailIsVerified::class,
         'user.store' => \App\Http\Middleware\UserStoreMiddleware::class,
         'permission' => \Spatie\Permission\Middleware\PermissionMiddleware::class,
-
+        'suscripcion.activa' => \App\Http\Middleware\VerificarSuscripcionTienda::class,
     ];
 }

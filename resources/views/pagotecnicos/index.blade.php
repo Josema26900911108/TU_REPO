@@ -735,6 +735,11 @@
 @push('js')
 <script src="{{ asset('js/simple-datatables.js') }}"></script>
 <script src="{{ asset('js/datatables-simple-demo.js') }}"></script>
+<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+<script src="https://code.jquery.com/ui/1.13.2/jquery-ui.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap-select@1.14.0-beta3/dist/js/bootstrap-select.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.js"></script>
+<script src="{{ asset('js/bootstrap-treeview.js') }}"></script>
 <script>
   function mostrarNombre(input) {
     const nombre = input.files.length > 0 ? input.files[0].name : "Ningún archivo seleccionado";

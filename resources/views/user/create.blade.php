@@ -62,6 +62,25 @@
                     </div>
                 </div>
 
+                                <!---Teléfono WhatsApp---->
+                <div class="row mb-4">
+                    <label for="telefono" class="col-lg-2 col-form-label">Teléfono (WhatsApp):</label>
+                    <div class="col-lg-4">
+                        <input type="text" name="telefono" id="telefono" class="form-control" placeholder="Ej. 59202023" value="{{ old('telefono') }}">
+                    </div>
+                    <div class="col-lg-4">
+                        <div class="form-text">
+                            Número de WhatsApp (los usuarios con rol Gerencial reciben alertas de suscripción y salud del negocio).
+                        </div>
+                    </div>
+                    <div class="col-lg-2">
+                        @error('telefono')
+                        <small class="text-danger">{{'*'.$message}}</small>
+                        @enderror
+                    </div>
+                </div>
+
+
                 <!---Email---->
                 <div class="row mb-4">
                     <label for="email" class="col-lg-2 col-form-label">Email:</label>

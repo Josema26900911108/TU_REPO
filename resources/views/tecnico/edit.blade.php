@@ -260,7 +260,7 @@
                     </div>
                 </div>
 
-                                    <div class="col-md-6">
+                    <div class="col-md-6">
                         <label for="Estatus" class="form-label">Estatus:</label>
                         <select name="Estatus" id="Estatus" class="form-control">
                             <option value="" disabled selected>Seleccione el Estatus</option>
@@ -273,6 +273,42 @@
                             <small class="text-danger">{{ '*'.$message }}</small>
                         @enderror
                     </div>
+
+                    <div class="col-md-6">
+    <div class="form-check form-switch mt-4">
+        <input class="form-check-input" type="checkbox" id="chkIngresarPlanilla" name="en_planilla" value="1"
+            {{ old('en_planilla', $tecnico->en_planilla ?? 0) == 1 ? 'checked' : '' }}>
+        <label class="form-check-label fw-bold" for="chkIngresarPlanilla">
+            ¿Ingresar Técnico a Planilla de Pagos?
+        </label>
+    </div>
+</div>
+
+<div id="bloqueDatosPlanillaTecnico" class="row g-3 mt-1 p-3 bg-light border rounded {{ old('en_planilla', $tecnico->en_planilla ?? 0) == 1 ? '' : 'd-none' }}">
+    <div class="col-md-3">
+        <label class="form-label">Fecha Ingreso:</label>
+        <input type="date" name="fecha_ingreso" class="form-control" value="{{ old('fecha_ingreso', date('Y-m-d')) }}">
+    </div>
+    <div class="col-md-3">
+        <label class="form-label">Salario Base Mensual (Q):</label>
+        <input type="number" step="0.01" name="salario_base_mensual" class="form-control" value="{{ old('salario_base_mensual', 3500.00) }}">
+    </div>
+    <div class="col-md-3">
+        <label class="form-label">Bonificación Ley (Q):</label>
+        <input type="number" step="0.01" name="bonificacion_incentivo" class="form-control" value="{{ old('bonificacion_incentivo', 250.00) }}">
+    </div>
+    <div class="col-md-3">
+        <label class="form-label">No. Afiliación IGSS:</label>
+        <input type="text" name="numero_afiliacion_igss" class="form-control" placeholder="Opcional">
+    </div>
+</div>
+
+<script>
+document.getElementById('chkIngresarPlanilla')?.addEventListener('change', function () {
+    document.getElementById('bloqueDatosPlanillaTecnico').classList.toggle('d-none', !this.checked);
+});
+</script>
+
                 </div>
             </div>
             <div class="card-footer text-center">

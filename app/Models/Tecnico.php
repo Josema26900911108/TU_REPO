@@ -21,7 +21,8 @@ class Tecnico extends Model
         'codigo',
         'especialidad',
         'logo',
-        'fkpersona'
+        'fkpersona',
+        'en_planilla'
     ];
 
     public function persona()

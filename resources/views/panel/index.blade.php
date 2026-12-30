@@ -499,7 +499,7 @@
         @endcan
 
         <!-- ESTADOS FINANCIEROS (BALANCE GENERAL Y RESULTADOS) -->
-        @can('ver-balance')
+        @can('ver-estados-financieros')
         <div class="col-xl-3 col-md-6">
             <div class="card shadow-sm border-0 mb-4 dashboard-card" style="background: linear-gradient(45deg, #134e5e, #71b280); color: #fff;">
                 <div class="card-body">

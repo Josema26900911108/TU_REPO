@@ -68,6 +68,12 @@
                         <button type="button" class="btn btn-dark btn-sm px-3 shadow-sm" data-bs-toggle="modal" data-bs-target="#modalConciliacionMasiva">
                             <i class="fas fa-file-invoice me-1"></i> Extracción Cruzada por Archivo (.csv)
                         </button>
+                        @can('ver-conciliacion-financiera')
+                            <a href="{{ route('conciliacion.resumen') }}" class="btn btn-primary btn-sm px-3 shadow-sm fw-bold">
+                                <i class="fas fa-chart-pie me-1"></i> Resumen Gerencial (Cobrado vs. Pagado)
+                            </a>
+                        @endcan
+
                     </div>
                 </div>
             </div>
@@ -75,12 +81,38 @@
 
         <!-- SECCIÓN 2: BUSCADOR Y TABLA -->
         <div class="card mb-4 shadow-sm border-0">
-            <div class="card-body border-bottom bg-white rounded-top">
+            <div class="card-body border-bottom bg-white rounded-top d-flex flex-wrap justify-content-between align-items-end gap-2">
                 <div class="col-12 col-md-4">
                     <label for="globalSearch" class="form-label small fw-bold text-secondary">Filtrar registros visibles:</label>
                     <input type="text" id="globalSearch" class="form-control" placeholder="Escribe orden, SKU, estado...">
                 </div>
+                <div class="d-flex gap-2">
+                    <button type="button" class="btn btn-success btn-sm shadow-sm" onclick="exportarVistaActualCSV()">
+                        <i class="fa fa-file-excel me-1"></i> Exportar Vista Actual
+                    </button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="window.print()">
+                        <i class="fa fa-print me-1"></i> Imprimir Vista
+                    </button>
+                </div>
             </div>
+
+<form method="GET" action="{{ route('conciliacion.index') }}" class="col-12 col-md-5 d-flex gap-2 align-items-end">
+    @if(request()->boolean('ver_todo'))
+        <input type="hidden" name="ver_todo" value="1">
+    @endif
+    <div class="flex-grow-1">
+        <label for="buscar" class="form-label small fw-bold text-secondary">Buscar en toda la lista:</label>
+        <input type="text" id="buscar" name="buscar" value="{{ $buscar ?? '' }}" class="form-control form-control-sm" placeholder="Orden (8 dígitos) o SKU...">
+    </div>
+    <button type="submit" class="btn btn-primary btn-sm fw-bold">
+        <i class="fas fa-search me-1"></i> Buscar
+    </button>
+    @if(!empty($buscar))
+        <a href="{{ route('conciliacion.index', request()->boolean('ver_todo') ? ['ver_todo' => 1] : []) }}" class="btn btn-outline-secondary btn-sm">
+            Limpiar
+        </a>
+    @endif
+</form>
 
             <div class="table-responsive p-3">
                 <table id="tabla-conciliacion" class="table table-striped table-bordered align-middle fs-6" style="width:100%">
@@ -91,9 +123,13 @@
                             <th class="text-center">Cant. Importada</th>
                             <th class="text-center">Cant. PagoTécnico</th>
                             <th class="text-center">Dif. Cantidad</th>
-                            <th class="text-end">Subtotal Importado</th>
+                            @if($puedeVerMontos ?? false)
+                                <th class="text-end">Subtotal Importado</th>
+                            @endif
                             <th class="text-end">Subtotal PagoTécnico</th>
-                            <th class="text-end">Dif. Subtotal</th>
+                            @if($puedeVerMontos ?? false)
+                                <th class="text-end">Dif. Subtotal</th>
+                            @endif
                             <th class="text-center">Estado Conciliación</th>
                         </tr>
                     </thead>
@@ -107,11 +143,15 @@
                                 <td class="text-center fw-bold {{ $fila->Diferencia_Cantidad != 0 ? 'text-danger' : 'text-success' }}">
                                     {{ $fila->Diferencia_Cantidad > 0 ? '+' : '' }}{{ number_format($fila->Diferencia_Cantidad, 2) }}
                                 </td>
-                                <td class="text-end">Q {{ number_format($fila->Subtotal_OT, 2) }}</td>
+                                @if($puedeVerMontos ?? false)
+                                    <td class="text-end">Q {{ number_format($fila->Subtotal_OT, 2) }}</td>
+                                @endif
                                 <td class="text-end">Q {{ number_format($fila->Subtotal_PT, 2) }}</td>
-                                <td class="text-end fw-bold {{ $fila->Diferencia_Subtotal != 0 ? 'text-danger' : 'text-success' }}">
-                                    {{ $fila->Diferencia_Subtotal < 0 ? '-' : '' }}Q {{ number_format(abs($fila->Diferencia_Subtotal), 2) }}
-                                </td>
+                                @if($puedeVerMontos ?? false)
+                                    <td class="text-end fw-bold {{ $fila->Diferencia_Subtotal != 0 ? 'text-danger' : 'text-success' }}">
+                                        {{ $fila->Diferencia_Subtotal < 0 ? '-' : '' }}Q {{ number_format(abs($fila->Diferencia_Subtotal), 2) }}
+                                    </td>
+                                @endif
                                 <td class="text-center">
                                     @if(str_contains($fila->Estado_Conciliacion, '✅'))
                                         <span class="badge badge-conciliado px-2 py-1 rounded-pill small">{{ $fila->Estado_Conciliacion }}</span>
@@ -124,7 +164,7 @@
                             </tr>
                         @empty
                             <tr>
-                                <td colspan="9" class="text-center text-muted py-4">
+                                <td colspan="{{ ($puedeVerMontos ?? false) ? 9 : 7 }}" class="text-center text-muted py-4">
                                     No se encontraron datos cruzados. Sube un archivo de órdenes de trabajo para calcular discrepancias.
                                 </td>
                             </tr>
@@ -132,6 +172,7 @@
                     </tbody>
                 </table>
             </div>
+
 
             <div class="card-footer bg-white border-top-0 pb-4">
                 <div class="d-flex justify-content-center mt-3">
@@ -187,16 +228,14 @@
 <script src="https://cdn.datatables.net/buttons/2.4.1/js/buttons.print.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.4/jquery.min.js"></script>
 
-
-
 <script>
     function activarLoaderConciliacion() {
-        let loader = document.getElementById('loader-conciliacion');
+        const loader = document.getElementById('loader-conciliacion');
         if (loader) loader.classList.remove('d-none');
 
         setTimeout(() => {
-            var modalEl = document.getElementById('modalConciliacionMasiva');
-            var modal = bootstrap.Modal.getInstance(modalEl);
+            const modalEl = document.getElementById('modalConciliacionMasiva');
+            const modal = bootstrap.Modal.getInstance(modalEl);
             if (modal) modal.hide();
             if (loader) loader.classList.add('d-none');
         }, 3000);
@@ -207,38 +246,36 @@
         document.getElementById('nombre-archivo-csv').textContent = nombreArchivo;
     }
 
-    document.addEventListener('DOMContentLoaded', function() {
-        let filasReales = $('#tabla-conciliacion tbody tr td').length > 1;
+    function exportarVistaActualCSV() {
+        const tabla = document.getElementById('tabla-conciliacion');
+        const filas = Array.from(tabla.querySelectorAll('tr')).filter(tr => tr.style.display !== 'none');
+        const lineas = filas.map(tr => {
+            const celdas = Array.from(tr.querySelectorAll('th, td'));
+            return celdas.map(td => '"' + td.innerText.replace(/\s+/g, ' ').trim().replace(/"/g, '""') + '"').join(';');
+        });
 
-        if (filasReales && !$.fn.DataTable.isDataTable('#tabla-conciliacion')) {
-            let tabla = $('#tabla-conciliacion').DataTable({
-                paging: false,
-                info: false,
-                ordering: true,
-                order: [[8, 'asc']],
-                dom: 'Brt',
-                language: {
-                    zeroRecords: "No se encontraron coincidencias en esta página"
-                },
-                buttons: [
-                    {
-                        extend: 'excelHtml5',
-                        text: '<i class="fa fa-file-excel"></i> Exportar Vista Actual',
-                        className: 'btn btn-success btn-sm mb-2 shadow-sm',
-                        title: 'Reporte_Conciliacion_' + new Date().toISOString().slice(0,10)
-                    },
-                    {
-                        extend: 'print',
-                        text: '<i class="fa fa-print"></i> Imprimir Vista',
-                        className: 'btn btn-secondary btn-sm mb-2'
-                    }
-                ]
-            });
+        const bom = '\uFEFF';
+        const blob = new Blob([bom + lineas.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+        const enlace = document.createElement('a');
+        enlace.href = URL.createObjectURL(blob);
+        enlace.download = 'Reporte_Conciliacion_Vista_' + new Date().toISOString().slice(0, 10) + '.csv';
+        enlace.click();
+    }
 
-            $('#globalSearch').on('keyup', function() {
-                tabla.search(this.value).draw();
+    document.addEventListener('DOMContentLoaded', function () {
+        const buscador = document.getElementById('globalSearch');
+        const filas = document.querySelectorAll('#tabla-conciliacion tbody tr');
+
+        if (buscador) {
+            buscador.addEventListener('keyup', function () {
+                const texto = this.value.toLowerCase().trim();
+                filas.forEach(fila => {
+                    if (fila.children.length <= 1) return;
+                    fila.style.display = fila.innerText.toLowerCase().includes(texto) ? '' : 'none';
+                });
             });
         }
     });
 </script>
+
 @endpush

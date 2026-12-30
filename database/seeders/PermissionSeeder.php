@@ -21,6 +21,42 @@ class PermissionSeeder extends Seeder
             'editar-categoria',
             'eliminar-categoria',
 
+                        // Planilla y Horarios
+            'ver-planilla',
+            'crear-planilla',
+            'editar-planilla',
+            'contabilizar-planilla',
+
+            // Suscripciones y Prorrateo
+            'ver-suscripcion',
+            'cambiar-plan-suscripcion',
+            'pagar-factura-suscripcion',
+
+            // 1. Liquidación y Pago a Técnicos
+            'ver-liquidacion',
+            'operar-liquidacion',
+            'autorizar-liquidacion',
+            'firmar-liquidacion',
+            'contabilizar-liquidacion',
+            'anular-liquidacion',
+
+            // 2. Presupuesto Corporativo y Punto de Equilibrio
+            'ver-presupuesto',
+            'crear-presupuesto',
+            'editar-presupuesto',
+            'mover-nodo-presupuesto',
+            'asignar-presupuesto',
+            'clonar-rama-presupuesto',
+            'clonar-presupuesto',
+            'trasladar-presupuesto',
+            'exportar-presupuesto',
+            'importar-presupuesto',
+
+            // 3. Salud del Negocio, Notificaciones y WhatsApp
+            'ver-salud-negocio',
+            'enviar-whatsapp-salud',
+            'ver-notificaciones-negocio',
+
             // Presupuesto y Control Financiero
             'ver-presupuesto',
             'crear-presupuesto',
@@ -33,6 +69,18 @@ class PermissionSeeder extends Seeder
             'exportar-presupuesto',
             'importar-presupuesto',
 
+            // 6. Suscripciones y Facturación SaaS
+            'gestionar-mi-suscripcion',      // Dueño de negocio (ver estado y subir comprobante)
+            'administrar-suscripciones-saas', // Administrador del sistema (enviar cobros y aprobar/rechazar)
+
+
+            // 4. Producción y Supervisión Técnica
+            'ver-produccion-tecnicos',
+            'ver-mi-produccion-tecnico',
+
+            // 5. Conciliación y Costos
+            'ver-montos-conciliacion',
+            'ver-conciliacion-financiera',
 
             //foliocontable
             'panel-foliocontable',
@@ -58,6 +106,17 @@ class PermissionSeeder extends Seeder
             //rutas_clientes
             'ver-rutacliente',
             'ver-despacho-piloto',
+
+                        // 3. Salud del Negocio, Árbol Financiero, Niveles y WhatsApp
+            'ver-salud-negocio',
+            'enviar-whatsapp-salud',
+            'ver-notificaciones-negocio',
+            'configurar-arbol-salud',
+            'ver-salud-nivel-2',
+            'ver-salud-nivel-3',
+            'ver-salud-nivel-4',
+            'gestionar-nivel-tienda',
+
 
             //Compra
             'ver-compra',
@@ -279,13 +338,7 @@ class PermissionSeeder extends Seeder
             'ver-pagocobrotecnico',
             'modificar-materialmanoobra',
 
-            //Liquidación Pago Tecnico
-            'ver-liquidacion',
-            'autorizar-liquidacion',
-            'operar-liquidacion',
-            'contabilizar-liquidacion',
-            'firmar-liquidacion',
-            'anular-liquidacion',
+
 
         ];
 

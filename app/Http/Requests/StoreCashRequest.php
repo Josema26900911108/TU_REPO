@@ -27,6 +27,7 @@ class StoreCashRequest extends FormRequest
             'Nombre' =>
             'required',
             'max:150',
+            'fkCuentaContable' => 'required|integer|exists:cuentas_contables,id',
             Rule::unique('cash_registers','Nombre')
             ->ignore($id)
             ->where(fn($query)=>

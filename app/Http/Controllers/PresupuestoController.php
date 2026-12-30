@@ -44,11 +44,15 @@ public function __construct()
 
         // 2. Obtener asociaciones con cuentas_contables
         $puenteCuentas = DB::table('presupuesto_nodo_cuentas as pnc')
-            ->join('cuentas_contables as cc', 'cc.id', '=', 'pnc.fkCuentaContable')
+            ->join('cuentas_contables as cc', function ($join) use ($fkTienda) {
+                $join->on('cc.id', '=', 'pnc.fkCuentaContable')
+                     ->where('cc.fkTienda', '=', $fkTienda);
+            })
             ->where('pnc.fkTienda', $fkTienda)
             ->select('pnc.fkNodoPresupuesto', 'cc.id as cuenta_id', 'cc.nombre as cuenta_nombre')
             ->get()
             ->groupBy('fkNodoPresupuesto');
+
 
         // 3. Obtener techos presupuestados (mensual o acumulado anual si mes == 0)
         $queryAsig = PresupuestoAsignacion::where('fkTienda', $fkTienda)
@@ -331,14 +335,20 @@ public function __construct()
                 throw new \Exception("Este nodo tiene sub-nodos hijos. Asocia las cuentas contables únicamente en los nodos finales (hojas).");
             }
 
-            $cuentasIds = $request->input('cuentas', []);
+            // Filtrar estrictamente solo los IDs de cuentas_contables que pertenecen a esta tienda
+            $cuentasIds = DB::table('cuentas_contables')
+                ->where('fkTienda', $fkTienda)
+                ->whereIn('id', $request->input('cuentas', []))
+                ->pluck('id')
+                ->toArray();
 
             DB::table('presupuesto_nodo_cuentas')
                 ->where('fkNodoPresupuesto', $nodo->id)
+                ->where('fkTienda', $fkTienda)
                 ->delete();
 
             $ahora = now();
-            foreach (array_unique($cuentasIds) as $ctaId) {
+            foreach ($cuentasIds as $ctaId) {
                 DB::table('presupuesto_nodo_cuentas')->insert([
                     'fkNodoPresupuesto' => $nodo->id,
                     'fkCuentaContable'  => (int) $ctaId,
@@ -351,11 +361,12 @@ public function __construct()
             DB::commit();
 
             return response()->json(['status' => 'success', 'message' => 'Cuentas contables vinculadas correctamente al nodo.']);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
             return response()->json(['status' => 'error', 'message' => $e->getMessage()], 500);
         }
     }
+
 
     /**
      * 4. Asignar Presupuesto Mensual o Distribuir Monto Anual (12 meses) en un Nodo Hoja
@@ -1110,15 +1121,23 @@ public function __construct()
                         if ($tokenCuenta === '') {
                             continue;
                         }
-
                         if (ctype_digit($tokenCuenta)) {
-                            $ctaId = (int) $tokenCuenta;
-                        } else {
                             $ctaId = (int) DB::table('cuentas_contables')
                                 ->where('fkTienda', $fkTienda)
-                                ->where('nombre', 'LIKE', $tokenCuenta . '-%')
+                                ->where('id', (int) $tokenCuenta)
+                                ->value('id');
+                        } else {
+                            // Busca por código o nombre dentro de la tienda activa
+                            $ctaId = (int) DB::table('cuentas_contables')
+                                ->where('fkTienda', $fkTienda)
+                                ->where(function ($q) use ($tokenCuenta) {
+                                    $q->where('nombre', 'LIKE', $tokenCuenta . '-%')
+                                      ->orWhere('nombre', 'LIKE', $tokenCuenta . ' %')
+                                      ->orWhere('nombre', '=', $tokenCuenta);
+                                })
                                 ->value('id');
                         }
+
 
                         if ($ctaId > 0) {
                             $idsResueltos[] = $ctaId;

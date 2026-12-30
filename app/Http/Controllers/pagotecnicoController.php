@@ -1790,13 +1790,31 @@ public function modificarPagosTecnicoMasivo(Request $request)
                         $hoja->getCell('J' . $r)->getCalculatedValue(),
                     ];
                 }
-            } else {
-                $handle = fopen($path, 'r');
-                if (!$handle) {
+                        } else {
+                $contenidoRaw = file_get_contents($path);
+                if ($contenidoRaw === false) {
                     throw new \Exception("No se pudo leer el archivo cargado.");
                 }
-                $primeraLinea = fgets($handle);
-                $delimitador  = (substr_count((string) $primeraLinea, ';') > substr_count((string) $primeraLinea, ',')) ? ';' : ',';
+                if (!mb_check_encoding($contenidoRaw, 'UTF-8')) {
+                    $contenidoRaw = mb_convert_encoding($contenidoRaw, 'UTF-8', 'Windows-1252');
+                }
+                $contenidoRaw = preg_replace('/^\xEF\xBB\xBF/', '', $contenidoRaw);
+
+                $handle = fopen('php://temp', 'r+');
+                fwrite($handle, $contenidoRaw);
+                rewind($handle);
+
+                $primeraLinea = fgets($handle) ?: '';
+                $tabs         = substr_count($primeraLinea, chr(9));
+                $puntoComas   = substr_count($primeraLinea, ';');
+
+                if ($tabs >= 5) {
+                    $delimitador = chr(9);
+                } elseif ($puntoComas >= 5) {
+                    $delimitador = ';';
+                } else {
+                    $delimitador = ',';
+                }
                 rewind($handle);
                 fgetcsv($handle, 0, $delimitador); // Saltar encabezado
 
@@ -1805,6 +1823,7 @@ public function modificarPagosTecnicoMasivo(Request $request)
                 }
                 fclose($handle);
             }
+
 
             $idsValidosExcel    = [];
             $datosExcelPorId    = [];

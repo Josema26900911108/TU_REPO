@@ -95,8 +95,13 @@ class userController extends Controller
      */
     public function create()
     {
-        $roles = Role::all();
-        return view('user.create', compact('roles'));
+        $fkTienda = (int) session('user_fkTienda');
+        $roles    = session('user_estatus') === 'ER'
+            ? Role::all()
+            : Role::where('fkTienda', $fkTienda)->get();
+
+            return view('user.create', compact('roles'));
+
     }
 
     /**
@@ -104,52 +109,69 @@ class userController extends Controller
      */
     public function store(StoreUserRequest $request)
     {
-        try {
-                            if(!Auth::check()){
+        if (!Auth::check()) {
             return redirect()->route('login');
         }
 
-            $fkTienda = session('user_fkTienda');
-            DB::beginTransaction();
-
- $imageBase64 = null; // Inicializamos vacío
-
-if ($request->hasFile('image')) {
-    $file = $request->file('image');
-    
-    // 1. Inicializa el manager con el driver de GD correctamente
-    $manager = new ImageManager(new GdDriver());
-
-    // 2. Lee, procesa y convierte la imagen a formato WebP
-    $processedImage = $manager->read($file->getPathname())
-        ->resize(300, 300, function ($constraint) {
-            $constraint->aspectRatio();
-            $constraint->upsize();
-        })
-        ->toWebp(50); // Compresión al 50% de calidad
-
-    // 3. CORREGIDO: Convierte el resultado final a una cadena Data URI / Base64 limpia
-    $imageBase64 = $processedImage->toDataUri(); 
-    // Esto genera una estructura válida: "data:image/webp;base64,iVBORw0KG..."
-}
-
-            //Encriptar contraseña
-            $fieldHash = Hash::make($request->password);
-            //Modificar el valor de password en nuestro request
-            $request->merge(['password' => $fieldHash]);
-
-            //Crear usuario
-            $user = User::create(array_merge($request->all(), ['fkTienda' => $fkTienda], ['logo'=>$imageBase64]));
-            //Asignar su rol
-            $user->assignRole($request->role);  
-
-            DB::commit();
-        } catch (Exception $e) {
-            dd('Error: '.$e->getMessage());
-            DB::rollBack();
+        $fkTienda  = (int) session('user_fkTienda');
+        $errorCupo = $this->validarCupoUsuarioPorRol($fkTienda, (string) $request->role);
+        if ($errorCupo) {
+            return back()->withInput()->with('error', $errorCupo);
         }
 
-        return redirect()->route('users.index')->with('success', 'usuario registrado');
+        try {
+            DB::beginTransaction();
+
+            $imageBase64 = null;
+
+            if ($request->hasFile('image')) {
+                $file    = $request->file('image');
+                $manager = new ImageManager(new GdDriver());
+
+                $processedImage = $manager->read($file->getPathname())
+                    ->resize(300, 300, function ($constraint) {
+                        $constraint->aspectRatio();
+                        $constraint->upsize();
+                    })
+                    ->toWebp(50);
+
+                $imageBase64 = $processedImage->toDataUri();
+            }
+
+            $datosUsuario = [
+                'name'     => trim($request->name),
+                'email'    => trim($request->email),
+                'telefono' => trim((string) $request->telefono) ?: null,
+                'password' => Hash::make($request->password),
+                'status'   => 1,
+                'logo'     => $imageBase64,
+            ];
+
+            // Crear usuario
+            $user = User::create($datosUsuario);
+
+            // Asignar su rol
+            $user->assignRole($request->role);
+
+            // Vincular usuario activo a la tienda en usuario_tienda
+            DB::table('usuario_tienda')->updateOrInsert(
+                ['fkUsuario' => $user->id, 'fkTienda' => $fkTienda],
+                [
+                    'Estatus'            => 'A',
+                    'FechaIngreso'       => now(),
+                    'FechaActualizacion' => now(),
+                    'created_at'         => now(),
+                    'updated_at'         => now(),
+                ]
+            );
+
+            DB::commit();
+
+            return redirect()->route('users.index')->with('success', 'Usuario registrado correctamente.');
+        } catch (Exception $e) {
+            DB::rollBack();
+            return back()->withInput()->with('error', 'Error al registrar usuario: ' . $e->getMessage());
+        }
     }
 
     /**
@@ -169,8 +191,13 @@ if ($request->hasFile('image')) {
             return redirect()->route('login');
         }
 
-        $roles = Role::all();
-        return view('user.edit', compact('user', 'roles'));
+        $fkTienda = (int) session('user_fkTienda');
+        $roles    = session('user_estatus') === 'ER'
+            ? Role::all()
+            : Role::where('fkTienda', $fkTienda)->get();
+
+            return view('user.edit', compact('user','roles'));
+
     }
 
     /**
@@ -181,6 +208,11 @@ if ($request->hasFile('image')) {
     try {
                         if(!Auth::check()){
             return redirect()->route('login');
+        }
+        $fkTienda  = (int) session('user_fkTienda');
+        $errorCupo = $this->validarCupoUsuarioPorRol($fkTienda, (string) $request->role, (int) $user->id);
+        if ($errorCupo) {
+            return back()->withInput()->with('error', $errorCupo);
         }
 
         DB::beginTransaction();
@@ -280,43 +312,120 @@ public function guardarFirmaUsuario(Request $request)
 public function destroy(string $id)
 {
     try {
-        $user = User::findOrFail($id);
+        $user     = User::findOrFail($id);
+        $fkTienda = (int) session('user_fkTienda');
 
-                
         if ($user->status == 1) {
-            User::where('id', $user->id)
-                ->update([
-                    'status' => 0
-                ]);
-            $message = 'Usuario eliminado';
+            // Desactivar usuario -> libera su silla inmediatamente
+            $user->update(['status' => 0]);
+            DB::table('usuario_tienda')
+                ->where('fkUsuario', $user->id)
+                ->where('fkTienda', $fkTienda)
+                ->update(['Estatus' => 'I', 'FechaBaja' => now(), 'updated_at' => now()]);
 
-                    // Opcional: Quitarle los permisos de técnico si existe
-        $tecnico = Tecnico::where('fkuser', $user->id)->first();
-        if ($tecnico) {
-            $tecnico->update(['especialidad' => 'INACTIVO']); // O lo que prefieras
-        }
+            $tecnico = Tecnico::where('fkuser', $user->id)->first();
+            if ($tecnico) {
+                $tecnico->update(['especialidad' => 'INACTIVO']);
+            }
+
+            return redirect()->route('users.index')->with('success', 'Usuario desactivado correctamente. Su licencia quedó disponible.');
         } else {
-            User::where('id', $user->id)
-                ->update([
-                    'status' => 1
-                ]);
-            $message = 'Usuario restaurado';
+            // Restaurar usuario -> validar que haya cupo libre antes de reactivar
+            $rolActual = (string) ($user->getRoleNames()->first() ?? 'Perfil Operativo');
+            $errorCupo = $this->validarCupoUsuarioPorRol($fkTienda, $rolActual, (int) $user->id);
+            if ($errorCupo) {
+                return back()->with('error', $errorCupo);
+            }
+
+            $user->update(['status' => 1]);
+            DB::table('usuario_tienda')
+                ->where('fkUsuario', $user->id)
+                ->where('fkTienda', $fkTienda)
+                ->update(['Estatus' => 'A', 'FechaBaja' => null, 'updated_at' => now()]);
+
+            return redirect()->route('users.index')->with('success', 'Usuario restaurado y activado correctamente.');
         }
-
-
-        // En lugar de borrar, desactivamos
-        $user->status = 0; 
-        $user->save();
-
-        $rolUser = $user->getRoleNames()->first();
-        $user->removeRole($rolUser);
-
-
-
-        return redirect()->route('users.index')->with('success', 'Usuario desactivado correctamente.');
     } catch (\Exception $e) {
-        return back()->with('error', 'Error al desactivar: ' . $e->getMessage());
+        return back()->with('error', 'Error al cambiar estado del usuario: ' . $e->getMessage());
     }
 }
+
+    /**
+     * Valida si la tienda tiene cupos disponibles para el perfil del rol elegido
+     * (solo cuenta usuarios activos: users.status = 1 y usuario_tienda.Estatus = 'A').
+     */
+    private function validarCupoUsuarioPorRol(int $fkTienda, string $nombreRol, ?int $excluirUserId = null): ?string
+    {
+        $rolUpper = mb_strtoupper($nombreRol);
+        $perfil   = 'OPERATIVO';
+
+        if (str_contains($rolUpper, 'CORPORATIVO')) {
+            $perfil = 'CORPORATIVO';
+        } elseif (str_contains($rolUpper, 'GERENCIAL') || str_contains($rolUpper, 'ADMINISTRADOR')) {
+            $perfil = 'GERENCIAL';
+        } elseif (str_contains($rolUpper, 'ADMINISTRATIVO')) {
+            $perfil = 'ADMINISTRATIVO';
+        } elseif (str_contains($rolUpper, 'TÉCNICO') || str_contains($rolUpper, 'TECNICO')) {
+            $perfil = 'TECNICO';
+        } elseif (str_contains($rolUpper, 'AUDITOR')) {
+            $perfil = 'AUDITOR';
+        }
+
+
+        // Si el usuario ya tiene acceso activo en otra tienda con rol Corporativo, no consume cupo duplicado
+        if ($excluirUserId && $perfil === 'CORPORATIVO') {
+            $yaActivoEnCorp = DB::table('usuario_tienda')
+                ->where('fkUsuario', $excluirUserId)
+                ->where('Estatus', 'A')
+                ->exists();
+            if ($yaActivoEnCorp) {
+                return null;
+            }
+        }
+
+        $planesCtrl = new \App\Http\Controllers\PlanesSaasController();
+        $resumen    = $planesCtrl->obtenerResumenUsuariosYCupos($fkTienda);
+        $cupos      = $resumen['cupos_por_perfil'] ?? [];
+        $cupoPerfil = (int) ($cupos[$perfil] ?? 1);
+
+        // Contar cuántos usuarios activos (status = 1) ya ocupan ese perfil en la tienda
+        $activosPerfil = DB::table('users as u')
+            ->join('usuario_tienda as ut', 'ut.fkUsuario', '=', 'u.id')
+            ->join('model_has_roles as mhr', function ($j) {
+                $j->on('mhr.model_id', '=', 'u.id')
+                  ->where('mhr.model_type', '=', 'App\\Models\\User');
+            })
+            ->join('roles as r', function ($j) use ($fkTienda) {
+                $j->on('r.id', '=', 'mhr.role_id')
+                  ->where('r.fkTienda', '=', $fkTienda);
+            })
+            ->where('ut.fkTienda', $fkTienda)
+            ->where('ut.Estatus', 'A')
+            ->where('u.status', 1)
+            ->when($excluirUserId, fn ($q) => $q->where('u.id', '!=', $excluirUserId))
+            ->where(function ($q) use ($perfil) {
+                if ($perfil === 'GERENCIAL') {
+                    $q->where('r.name', 'LIKE', '%Gerencial%')->orWhere('r.name', 'LIKE', '%administrador%');
+                } elseif ($perfil === 'ADMINISTRATIVO') {
+                    $q->where('r.name', 'LIKE', '%Administrativo%');
+                } elseif ($perfil === 'CORPORATIVO') {
+                    $q->where('r.name', 'LIKE', '%Corporativo%');
+                } elseif ($perfil === 'TÉCNICO') {
+                    $q->where('r.name', 'LIKE', '%Tecnico%');
+                } elseif ($perfil === 'AUDITOR') {
+                    $q->where('r.name', 'LIKE', '%Auditor%');
+                } else {
+                    $q->where('r.name', 'LIKE', '%Operativo%');
+                }
+            })
+            ->distinct('u.id')
+            ->count('u.id');
+
+        if ($activosPerfil >= $cupoPerfil) {
+            return "Has alcanzado el límite de usuarios activos para el perfil {$perfil} ({$activosPerfil} de {$cupoPerfil} cupos contratados). Amplía tus licencias en Mi Suscripción -> Personalizar Mi Plan (USD).";
+        }
+
+        return null;
+    }
 
 }

@@ -166,6 +166,14 @@
                 </a>
                 @endcan
 
+                @can('ver-salud-negocio')
+                <a class="nav-link {{ request()->routeIs('reportes.salud_negocio') ? 'active' : '' }}" href="{{ route('reportes.salud_negocio') }}">
+                    <div class="sb-nav-link-icon"><i class="fas fa-heartbeat text-danger"></i></div>
+                    Salud y Crecimiento
+                </a>
+                @endcan
+
+
                 @can('firmar-liquidacion')
                     @php
                         $tecnicoLogueado = \Illuminate\Support\Facades\DB::table('tecnico')
@@ -223,6 +231,20 @@
                         @endcan
                     </nav>
                 </div>
+                @endcanany
+
+                @canany(['ver-planilla', 'crear-planilla', 'editar-planilla', 'contabilizar-planilla'])
+                    <a class="nav-link" href="{{ route('planillas.index') }}">
+                        <div class="sb-nav-link-icon"><i class="fas fa-users-cog"></i></div>
+                        Planilla y Horarios
+                    </a>
+                @endcanany
+
+                @canany(['ver-suscripcion', 'cambiar-plan-suscripcion', 'pagar-factura-suscripcion'])
+                    <a class="nav-link" href="{{ route('suscripciones.prorrateo.index') }}">
+                        <div class="sb-nav-link-icon"><i class="fas fa-layer-group"></i></div>
+                        Suscripciones y Planes
+                    </a>
                 @endcanany
 
 
@@ -363,6 +385,14 @@
                 </a>
                 @endcan
 
+                @can('ver-produccion-tecnicos')
+                    <a class="nav-link" href="{{ route('tecnicos.produccion.general') }}">
+                        <div class="sb-nav-link-icon"><i class="fas fa-hard-hat"></i></div>
+                        Producción Técnicos
+                    </a>
+                @endcan
+
+
                 @can('ver-documentosap')
                 <a class="nav-link" href="{{ route('documentosap.lista') }}">
                     <div class="sb-nav-link-icon"><i class="fa-solid fa-file-text"></i></div>
@@ -491,6 +521,22 @@
                 Comprobantes/Documentos
             </a>
         @endcan
+        {{-- Enlace para el Dueño del Negocio (subir comprobantes y ver vigencia) --}}
+@can('gestionar-mi-suscripcion')
+    <a class="nav-link {{ request()->routeIs('suscripcion.cliente') ? 'active' : '' }}" href="{{ route('suscripcion.cliente') }}">
+        <div class="sb-nav-link-icon"><i class="fas fa-credit-card text-warning"></i></div>
+        Mi Suscripción
+    </a>
+@endcan
+
+{{-- Enlace para el Administrador SaaS (emitir cobros mensuales y validar boletas) --}}
+@can('administrar-suscripciones-saas')
+    <a class="nav-link {{ request()->routeIs('suscripcion.admin') ? 'active' : '' }}" href="{{ route('suscripcion.admin') }}">
+        <div class="sb-nav-link-icon"><i class="fas fa-server text-info"></i></div>
+        Suscripciones SaaS
+    </a>
+@endcan
+
         @can('ver-comprobante')
         <a class="nav-link" href="{{ route('cuentas.index') }}">
             <div class="sb-nav-link-icon">

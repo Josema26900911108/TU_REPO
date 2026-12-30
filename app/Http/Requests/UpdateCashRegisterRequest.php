@@ -24,7 +24,8 @@ class UpdateCashRegisterRequest extends FormRequest
         return [
             'Nombre' => 'required|string|max:255', // Nombre de la caja
             'fkTienda' => 'required|exists:tienda,idTienda', // ID de la tienda que debe existir en la tabla 'tienda'
-            'Estatus' => 'required|string|in:A,I,B,O,C'
+            'Estatus' => 'required|string|in:A,I,B,O,C',
+            'fkCuentaContable' => 'required|integer|exists:cuentas_contables,id'
             // Agrega más reglas según tus campos
         ];
     }

@@ -214,10 +214,15 @@ return view('cash_register.index', compact(
                 DB::rollBack();
                 return response()->json(['error' => 'Ya tienes un turno abierto en otra caja.'], 422);
             }
+
+            
+
             if (DB::table('ArqueoCaja')->where('fkCaja', $caja->id)->whereRaw("TRIM(UPPER(Estatus)) = 'A'")->exists()) {
                 DB::rollBack();
                 return response()->json(['error' => "La caja '{$caja->Nombre}' ya tiene un turno abierto."], 422);
             }
+
+
 
             // 1. Buscar el último turno cerrado de esta misma caja física en la tienda
             $ultimoTurnoCerrado = DB::table('ArqueoCaja')
@@ -238,23 +243,34 @@ return view('cash_register.index', compact(
             }
 
             // A) Crear turno en ArqueoCaja heredando el saldo remanente real
-            $idArqueo = DB::table('ArqueoCaja')->insertGetId([
-                'CEI'        => $saldoContableActual,
-                'CEF'        => 0,
-                'VD'         => 0,
-                'VO'         => 0,
-                'D'          => 0,
-                'CC'         => 0,
-                'OG'         => 0,
-                'ChCo'       => 0,
-                'vales'      => 0,
-                'fkTienda'   => $fkTienda,
-                'fkCaja'     => $caja->id,
-                'user_id'    => $userId,
-                'Estatus'    => 'A',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
+// Dentro de abrirTurno(), justo después de validar que la caja no esté ocupada:
+if (empty($caja->fkCuentaContable)) {
+    DB::rollBack();
+    return response()->json([
+        'error' => "La caja '{$caja->Nombre}' no tiene una Cuenta Contable asignada. Edita la caja y asígnale su cuenta antes de abrir turno."
+    ], 422);
+}
+
+// Y en el insert de ArqueoCaja agrega 'fkCuentaContable':
+$idArqueo = DB::table('ArqueoCaja')->insertGetId([
+    'CEI'              => $saldoContableActual,
+    'CEF'              => 0,
+    'VD'               => 0,
+    'VO'               => 0,
+    'D'                => 0,
+    'CC'               => 0,
+    'OG'               => 0,
+    'ChCo'             => 0,
+    'vales'            => 0,
+    'fkTienda'         => $fkTienda,
+    'fkCaja'           => $caja->id,
+    'fkCuentaContable' => $caja->fkCuentaContable,
+    'user_id'          => $userId,
+    'Estatus'          => 'A',
+    'created_at'       => now(),
+    'updated_at'       => now(),
+]);
+
 
             // B) Actualizar estado de cash_registers
             $caja->update([
@@ -844,16 +860,22 @@ public function cerrarTurno(Request $request, $id)
     /**
      * MÉTODOS CRUD DEL CATÁLOGO DE CAJAS FÍSICAS (cash_registers)
      */
-    public function create()
-    {
-        if (!Auth::check()) {
-            return redirect()->route('login');
-        }
-
-        $tiendas = Tienda::all();
-        return view('cash_register.create', compact('tiendas'));
+public function create()
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
 
+    $fkTienda = session('user_fkTienda');
+    $tiendas = Tienda::all();
+    $cuentasContables = DB::table('cuentas_contables')
+        ->where('fkTienda', $fkTienda)
+        ->where('formula', 'like', '01.%')
+        ->orderBy('formula')
+        ->get();
+
+    return view('cash_register.create', compact('tiendas', 'cuentasContables'));
+}
     public function store(StoreCashRequest $request)
     {
         try {
@@ -881,15 +903,21 @@ public function cerrarTurno(Request $request, $id)
         }
     }
 
-    public function edit(Cash_registers $cash)
-    {
-        if (!Auth::check()) {
-            return redirect()->route('login');
-        }
-
-        $Tienda = Tienda::all();
-        return view('cash_register.edit', compact('cash', 'Tienda'));
+public function edit(Cash_registers $cash)
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    $Tienda = Tienda::all();
+    $cuentasContables = DB::table('cuentas_contables')
+        ->where('fkTienda', $cash->fkTienda ?? session('user_fkTienda'))
+        ->where('formula', 'like', '01.%')
+        ->orderBy('formula')
+        ->get();
+
+    return view('cash_register.edit', compact('cash', 'Tienda', 'cuentasContables'));
+}
 
     public function update(UpdateCashRegisterRequest $request, Cash_registers $cash)
     {

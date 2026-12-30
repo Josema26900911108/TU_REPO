@@ -45,7 +45,9 @@
                         <th>Descripción</th>
                         <th>Centro</th>
                         <th>Estatus</th>
+                        <th>WhatsApp</th>
                         <th>Opciones</th>
+
                     </tr>
                 </thead>
                 <tbody>
@@ -69,6 +71,13 @@
                         <td>
                             {{$item->EstatusContable}}
                         </td>
+                        <td>
+                            @if(!empty($item->whatsapp_instancia))
+                                <span class="badge bg-success"><i class="fab fa-whatsapp me-1"></i> {{ $item->whatsapp_instancia }}</span>
+                            @else
+                                <span class="badge bg-light text-muted border">Central</span>
+                            @endif
+                        </td>
 
                         <td>
                             <div class="d-flex justify-content-around">
@@ -81,11 +90,17 @@
                                     </button>
                                     <ul class="dropdown-menu text-bg-light" style="font-size: small;">
                                         <!-----Editar permiso--->
-                                        @can('editar-tienda')
-                                        <li><a class="dropdown-item" href="{{route('tienda.edit',['tienda'=>$item->idTienda])}}">Editar</a></li>
+                                            @can('editar-tienda')
+                                                <li><a class="dropdown-item" href="{{ route('tienda.edit', ['tienda' => $item->idTienda]) }}">Editar</a></li>
+                                                <li><a class="dropdown-item" href="{{ route('tienda.editfactura', ['tienda' => $item->idTienda]) }}">Editar Factura</a></li>
+                                                <li><hr class="dropdown-divider"></li>
+                                                <li>
+                                                    <a class="dropdown-item text-success fw-bold" href="{{ route('whatsapp.tienda.index', ['tienda_id' => $item->idTienda]) }}">
+                                                        <i class="fab fa-whatsapp me-1"></i> Vincular WhatsApp (QR)
+                                                    </a>
+                                                </li>
+                                            @endcan
 
-                                        <li><a class="dropdown-item" href="{{route('tienda.editfactura',['tienda'=>$item->idTienda])}}">Editar Factura</a></li>
-                                        @endcan
                                     </ul>
                                 </div>
                                 <div>

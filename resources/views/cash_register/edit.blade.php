@@ -51,6 +51,21 @@
                         <small class="text-danger">{{'*'.$message}}</small>
                         @enderror
                     </div>
+
+                    <div class="col-md-6">
+                        <label for="fkCuentaContable" class="form-label">Cuenta Contable Asociada (Gaveta):</label>
+                        <select data-size="5" title="Seleccione una Cuenta Contable" data-live-search="true" name="fkCuentaContable" id="fkCuentaContable" class="form-control selectpicker show-tick" required>
+                            @foreach ($cuentasContables as $cuenta)
+                                <option value="{{ $cuenta->id }}" {{ old('fkCuentaContable', $cash->fkCuentaContable) == $cuenta->id ? 'selected' : '' }}>
+                                    {{ $cuenta->formula }} - {{ $cuenta->nombre }}
+                                </option>
+                            @endforeach
+                        </select>
+                        @error('fkCuentaContable')
+                            <small class="text-danger">{{ '*'.$message }}</small>
+                        @enderror
+                    </div>
+
                     
                     <div class="col-md-6">
                         <label for="estatus" class="form-label">Estatus:</label>
