@@ -1014,10 +1014,11 @@ class PresupuestoController extends Controller
                 return round((float) $limpio, 2);
             };
 
-            // Detectar dinámicamente la columna de código contable en cuentas_contables
-            $columnasCuentas = Schema::getColumnListing('cuentas_contables');
-            $colCodigoCuenta = collect(['codigo', 'numero_cuenta', 'cuenta', 'clave', 'nro_cuenta'])
-                ->first(fn($c) => in_array($c, $columnasCuentas, true));
+// Detectar dinámicamente la columna de código contable en cuentas_contables
+$columnasCuentas = Schema::getColumnListing('cuentas_contables');
+$colCodigoCuenta = collect(['formula', 'codigo', 'numero_cuenta', 'cuenta', 'clave', 'nro_cuenta'])
+    ->first(fn($c) => in_array($c, $columnasCuentas, true));
+
 
             $mapaPorCodigo = PresupuestoNodo::where('fkTienda', $fkTienda)
                 ->where('anio_presupuesto', $anio)

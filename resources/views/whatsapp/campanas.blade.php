@@ -23,6 +23,23 @@
             align-items: center;
             overflow-x: auto;
         }
+        /* Evita que Tailwind (app.css) desplace o recorte los canvas superpuestos de Fabric.js */
+        .canvas-container {
+            position: relative !important;
+            margin: 0 auto !important;
+            width: 500px !important;
+            height: 500px !important;
+            box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.15);
+            background: #ffffff;
+        }
+        .canvas-container canvas {
+            position: absolute !important;
+            left: 0 !important;
+            top: 0 !important;
+            max-width: none !important;
+            width: 500px !important;
+            height: 500px !important;
+        }
         .wa-preview-bubble {
             background: #e7ffdb;
             border-radius: 12px 12px 0 12px;
@@ -40,17 +57,6 @@
         .template-pill:hover {
             transform: translateY(-2px);
         }
-        .canvas-container {
-    margin: 0 auto !important;
-    width: 500px !important;
-    height: 500px !important;
-}
-.canvas-container canvas {
-    max-width: none !important;
-    width: 500px !important;
-    height: 500px !important;
-}
-    
     </style>
 @endpush
 
@@ -110,8 +116,8 @@
                                 <input type="color" id="colorFondoCanvas" class="form-control form-control-color d-inline-block align-middle" value="#198754" title="Color de fondo">
                             </div>
                             <div class="col-auto">
-                                <button type="button" id="btnDegradadoFondo" class="btn btn-sm btn-outline-dark" title="Aplicar degradado">
-                                    <i class="fas fa-fill-drip"></i> Degradado
+                                <button type="button" id="btnDegradadoFondo" class="btn btn-sm btn-outline-dark" title="Cambiar tono de fondo">
+                                    <i class="fas fa-fill-drip"></i> Tonos
                                 </button>
                             </div>
                             <div class="col-auto">
@@ -181,7 +187,7 @@
 
                     <!-- Lienzo Canvas -->
                     <div class="canvas-wrapper-box">
-                        <canvas id="canvasFlyer" width="500" height="500" class="border shadow bg-white mx-auto"></canvas>
+                        <canvas id="canvasFlyer" width="500" height="500"></canvas>
                     </div>
                     <small class="text-muted d-block text-center mt-2">
                         Haz <b>doble clic</b> sobre cualquier texto en el lienzo para editarlo. Arrastra o redimensiona desde las esquinas (tecla <b>Supr</b> para borrar).
@@ -334,13 +340,28 @@
 @endsection
 @push('js')
 <script>
+let editorIniciado = false;
+
 function iniciarEditorFlyer() {
+    if (editorIniciado) return;
+    editorIniciado = true;
+
     const canvas = new fabric.Canvas('canvasFlyer', {
         backgroundColor: '#198754',
         preserveObjectStacking: true
     });
 
-    function aplicarPlantilla(tipo) {
+    function refrescarLienzo() {
+        canvas.calcOffset();
+        canvas.renderAll();
+    }
+
+    function aplicarPlantilla(tipo, conservarImagenes = false) {
+        // Guardar referencias de imágenes existentes si el usuario eligió conservarlas
+        const imagenesPrevias = conservarImagenes
+            ? canvas.getObjects().filter(obj => obj.type === 'image')
+            : [];
+
         canvas.clear();
 
         if (tipo === 'oferta') {
@@ -388,38 +409,92 @@ function iniciarEditorFlyer() {
             }));
         }
 
-        canvas.requestRenderAll();
+        // Reinsertar las fotos conservadas encima del fondo nuevo
+        imagenesPrevias.forEach(img => canvas.add(img));
+
+        refrescarLienzo();
     }
 
     // Cargar plantilla inicial
     aplicarPlantilla('oferta');
 
-    // Plantillas rápidas
+    // Plantillas rápidas con confirmación y opción de conservar fotos
     $('.template-pill').on('click', function () {
-        aplicarPlantilla($(this).data('tpl'));
+        const tipoPlantilla = $(this).data('tpl');
+        const tieneImagenes = canvas.getObjects().some(obj => obj.type === 'image');
+
+        if (tieneImagenes) {
+            Swal.fire({
+                icon: 'question',
+                title: '¿Cambiar de plantilla?',
+                text: 'Ya tienes imágenes en tu flyer. ¿Cómo deseas aplicar la nueva plantilla?',
+                showDenyButton: true,
+                showCancelButton: true,
+                confirmButtonColor: '#198754',
+                denyButtonColor: '#0d6efd',
+                confirmButtonText: 'Mantener mis fotos',
+                denyButtonText: 'Reemplazar todo',
+                cancelButtonText: 'Cancelar'
+            }).then((result) => {
+                if (result.isConfirmed) {
+                    aplicarPlantilla(tipoPlantilla, true);
+                } else if (result.isDenied) {
+                    aplicarPlantilla(tipoPlantilla, false);
+                }
+            });
+        } else if (canvas.getObjects().length > 4) {
+            Swal.fire({
+                icon: 'warning',
+                title: '¿Cambiar de plantilla?',
+                text: 'Se reemplazarán los textos actuales por la nueva plantilla.',
+                showCancelButton: true,
+                confirmButtonText: 'Sí, cambiar',
+                cancelButtonText: 'Cancelar'
+            }).then((result) => {
+                if (result.isConfirmed) {
+                    aplicarPlantilla(tipoPlantilla, false);
+                }
+            });
+        } else {
+            aplicarPlantilla(tipoPlantilla, false);
+        }
     });
 
-    // Cambio de color de fondo
+    // Cambio de color de fondo sólido
     $('#colorFondoCanvas').on('input', function () {
         canvas.backgroundColor = this.value;
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
-    // Botón degradado (alterna tonos elegantes sin romper Fabric v6/v7)
+    // Alternar tonos de fondo
     const tonosDegradado = ['#14532d', '#7f1d1d', '#1e3a8a', '#4c1d95', '#111827'];
     let idxTono = 0;
     $('#btnDegradadoFondo').on('click', function () {
         idxTono = (idxTono + 1) % tonosDegradado.length;
         canvas.backgroundColor = tonosDegradado[idxTono];
         $('#colorFondoCanvas').val(tonosDegradado[idxTono]);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
-    // Limpiar canvas
+    // Limpiar canvas con confirmación
     $('#btnLimpiarCanvas').on('click', function () {
-        canvas.clear();
-        canvas.backgroundColor = $('#colorFondoCanvas').val();
-        canvas.requestRenderAll();
+        if (canvas.getObjects().length === 0) return;
+
+        Swal.fire({
+            icon: 'warning',
+            title: '¿Limpiar todo el lienzo?',
+            text: 'Se borrarán todos los textos, formas e imágenes actuales.',
+            showCancelButton: true,
+            confirmButtonColor: '#dc3545',
+            confirmButtonText: 'Sí, limpiar todo',
+            cancelButtonText: 'Cancelar'
+        }).then((result) => {
+            if (result.isConfirmed) {
+                canvas.clear();
+                canvas.backgroundColor = $('#colorFondoCanvas').val();
+                refrescarLienzo();
+            }
+        });
     });
 
     // Agregar título
@@ -429,7 +504,7 @@ function iniciarEditorFlyer() {
         });
         canvas.add(t);
         canvas.setActiveObject(t);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     // Agregar subtítulo
@@ -439,7 +514,7 @@ function iniciarEditorFlyer() {
         });
         canvas.add(t);
         canvas.setActiveObject(t);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     // Agregar precio
@@ -449,7 +524,7 @@ function iniciarEditorFlyer() {
         });
         canvas.add(t);
         canvas.setActiveObject(t);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     // Agregar etiqueta/badge
@@ -459,7 +534,7 @@ function iniciarEditorFlyer() {
         const group  = new fabric.Group([circle, text], { left: 370, top: 80 });
         canvas.add(group);
         canvas.setActiveObject(group);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     // Agregar cinta decorativa
@@ -467,25 +542,25 @@ function iniciarEditorFlyer() {
         const rect = new fabric.Rect({ left: 0, top: 410, width: 500, height: 55, fill: '#facc15' });
         canvas.add(rect);
         canvas.setActiveObject(rect);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     // Tipografía, color, negrita, sombra y capas
     $('#selectFuenteTexto').on('change', function () {
         const obj = canvas.getActiveObject();
-        if (obj) { obj.set('fontFamily', this.value); canvas.requestRenderAll(); }
+        if (obj) { obj.set('fontFamily', this.value); refrescarLienzo(); }
     });
 
     $('#colorObjetoTexto').on('input', function () {
         const obj = canvas.getActiveObject();
-        if (obj) { obj.set('fill', this.value); canvas.requestRenderAll(); }
+        if (obj) { obj.set('fill', this.value); refrescarLienzo(); }
     });
 
     $('#btnNegrita').on('click', function () {
         const obj = canvas.getActiveObject();
         if (obj && obj.fontWeight !== undefined) {
             obj.set('fontWeight', obj.fontWeight === 'bold' ? 'normal' : 'bold');
-            canvas.requestRenderAll();
+            refrescarLienzo();
         }
     });
 
@@ -493,17 +568,17 @@ function iniciarEditorFlyer() {
         const obj = canvas.getActiveObject();
         if (!obj) return;
         obj.set('shadow', obj.shadow ? null : new fabric.Shadow({ color: 'rgba(0,0,0,0.65)', blur: 8, offsetX: 4, offsetY: 4 }));
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     $('#btnTraerFrente').on('click', function () {
         const obj = canvas.getActiveObject();
-        if (obj) { canvas.bringObjectToFront(obj); canvas.requestRenderAll(); }
+        if (obj) { canvas.bringObjectToFront(obj); refrescarLienzo(); }
     });
 
     $('#btnEnviarAtras').on('click', function () {
         const obj = canvas.getActiveObject();
-        if (obj) { canvas.sendObjectToBack(obj); canvas.requestRenderAll(); }
+        if (obj) { canvas.sendObjectToBack(obj); refrescarLienzo(); }
     });
 
     $('#btnDuplicarObjeto').on('click', async function () {
@@ -513,14 +588,14 @@ function iniciarEditorFlyer() {
         cloned.set({ left: obj.left + 20, top: obj.top + 20 });
         canvas.add(cloned);
         canvas.setActiveObject(cloned);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     $('#btnEliminarObjeto').on('click', function () {
         const obj = canvas.getActiveObject();
         if (obj) {
             canvas.remove(obj);
-            canvas.requestRenderAll();
+            refrescarLienzo();
         }
     });
 
@@ -529,7 +604,7 @@ function iniciarEditorFlyer() {
             const obj = canvas.getActiveObject();
             if (obj && !obj.isEditing) {
                 canvas.remove(obj);
-                canvas.requestRenderAll();
+                refrescarLienzo();
             }
         }
     });
@@ -553,7 +628,7 @@ function iniciarEditorFlyer() {
             img.set({ left: 130, top: 140 });
             canvas.add(img);
             canvas.setActiveObject(img);
-            canvas.requestRenderAll();
+            refrescarLienzo();
         };
         reader.readAsDataURL(file);
     });
@@ -568,7 +643,7 @@ function iniciarEditorFlyer() {
         img.set({ left: 140, top: 130 });
         canvas.add(img);
         canvas.setActiveObject(img);
-        canvas.requestRenderAll();
+        refrescarLienzo();
     });
 
     // Vista previa en tiempo real del mensaje WhatsApp
@@ -651,11 +726,12 @@ function iniciarEditorFlyer() {
     }
 }
 
-// Sincronización con la carga asíncrona de Vite
-if (window.fabric) {
-    iniciarEditorFlyer();
-} else {
-    window.addEventListener('fabric:ready', iniciarEditorFlyer);
-}
+document.addEventListener('DOMContentLoaded', function () {
+    if (window.fabric) {
+        iniciarEditorFlyer();
+    } else {
+        window.addEventListener('fabric:ready', iniciarEditorFlyer);
+    }
+});
 </script>
 @endpush
