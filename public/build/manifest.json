@@ -5,8 +5,13 @@
     "isEntry": true
   },
   "resources/js/app.js": {
-    "file": "assets/app.60745eb8.js",
+    "file": "assets/app.885fc638.js",
     "src": "resources/js/app.js",
+    "isEntry": true
+  },
+  "resources/js/fabric-editor.js": {
+    "file": "assets/fabric-editor.9b8c782a.js",
+    "src": "resources/js/fabric-editor.js",
     "isEntry": true
   }
 }
