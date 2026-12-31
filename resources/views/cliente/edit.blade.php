@@ -67,6 +67,17 @@
                         @enderror
                     </div>
 
+                    <div class="col-md-4">
+    <label for="telefono" class="form-label">Teléfono (WhatsApp / Contacto):</label>
+    <input type="text" name="telefono" id="telefono" class="form-control" maxlength="20"
+           placeholder="Ej. 59202023"
+           value="{{ old('telefono', $cliente->persona->telefono) }}">
+    @error('telefono')
+        <small class="text-danger">{{ '*'.$message }}</small>
+    @enderror
+</div>
+
+
                     <div class="col-md-6">
                         <label for="numero_documento" class="form-label">Numero de documento:</label>
                         <input required type="text" name="numero_documento" id="numero_documento" class="form-control" value="{{old('numero_documento',$cliente->persona->numero_documento)}}">

@@ -1801,12 +1801,30 @@ function traslados(){
         return redirect()->route('clientes.index')->with('success', 'Cliente editado');
     }
 
-    public function obtenerClientes()
-    {
-        $clientes = Cliente::select('id', 'persona_id')
-        ->get();
-        return response()->json($clientes);
+public function obtenerClientes()
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    // Trae solo personas activas que aún no existen en la tabla 'clientes'
+    // y agrupa por numero_documento para evitar mostrar duplicados
+    $personas = Persona::where('estado', 1)
+        ->whereNotIn('id', function ($query) {
+            $query->select('persona_id')
+                  ->from('clientes')
+                  ->whereNotNull('persona_id');
+        })
+        ->select('id', 'numero_documento', 'razon_social')
+        ->groupBy('numero_documento', 'id', 'razon_social')
+        ->orderBy('razon_social')
+        ->get()
+        ->unique('numero_documento')
+        ->values();
+
+    return response()->json($personas);
+}
+
 
     public function listaClientes(Request $request)
     {

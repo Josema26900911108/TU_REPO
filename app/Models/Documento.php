@@ -12,4 +12,6 @@ class Documento extends Model
     public function persona(){
         return $this->hasMany(Persona::class);
     }
+
+    
 }

@@ -54,19 +54,20 @@ class clienteController extends Controller
     return response()->json(['found' => false]);
 }
 
-
-    public function index()
-    {
-
-                if(!Auth::check()){
-            return redirect()->route('login');
-        }
-
-        $clientes = Cliente::with('persona.documento')->get();
-
-
-        return view('cliente.index', compact('clientes'));
+public function index()
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    $clientes = Cliente::with(['persona.documento'])
+        ->whereHas('persona')
+        ->get()
+        ->unique('persona_id');
+
+    return view('cliente.index', compact('clientes'));
+}
+
     public function show($id)
     {
                         if(!Auth::check()){
@@ -135,16 +136,19 @@ public function storeRapido(Request $request)
         ]);
     });
 }
-
-    public function create()
-    {
-                        if(!Auth::check()){
-            return redirect()->route('login');
-        }
-
-        $documentos = Documento::all();
-        return view('cliente.create', compact('documentos'));
+public function create()
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    $documentos = Documento::orderBy('id')
+        ->get()
+        ->unique('tipo_documento') // Ajusta al nombre de tu columna (ej. tipo_documento o nombre)
+        ->values();
+
+    return view('cliente.create', compact('documentos'));
+}
 
     public function store(StorePersonaRequest $request)
     {
@@ -197,28 +201,35 @@ public function storeRapido(Request $request)
             return redirect()->back()->with('error', 'Error al registrar el cliente.');
         }
     }
-
-    public function edit(Cliente $cliente)
-    {
-                        if(!Auth::check()){
-            return redirect()->route('login');
-        }
-
-        $cliente->load('persona.documento');
-        $documentos = Documento::all();
-        return view('cliente.edit', compact('cliente', 'documentos'));
+public function edit(Cliente $cliente)
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    $cliente->load('persona.documento');
+    $docActualId = $cliente->persona->documento_id ?? null;
+
+    $documentos = Documento::orderByRaw("CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC", [$docActualId])
+        ->get()
+        ->unique('tipo_documento') // Ajusta al nombre de tu columna
+        ->values();
+
+    return view('cliente.edit', compact('cliente', 'documentos'));
+}
 
     public function update(UpdateClienteRequest $request, Cliente $cliente)
     {
         try {
-                            if(!Auth::check()){
-            return redirect()->route('login');
-        }
+            if (!Auth::check()) {
+                return redirect()->route('login');
+            }
 
             DB::beginTransaction();
-            Persona::where('id', $cliente->persona->id)
-                ->update($request->validated());
+            $datos = $request->validated();
+            $datos['telefono'] = $request->input('telefono');
+
+            Persona::where('id', $cliente->persona->id)->update($datos);
             DB::commit();
         } catch (Exception $e) {
             DB::rollBack();
@@ -229,16 +240,23 @@ public function storeRapido(Request $request)
         return redirect()->route('clientes.index')->with('success', 'Cliente editado');
     }
 
-    public function obtenerClientes()
-    {
-                        if(!Auth::check()){
-            return redirect()->route('login');
-        }
-
-        $clientes = Cliente::select('id', 'persona_id')
-        ->get();
-        return response()->json($clientes);
+    
+public function obtenerClientes()
+{
+    if (!Auth::check()) {
+        return redirect()->route('login');
     }
+
+    $personas = Persona::where('estado', 1)
+        ->whereDoesntHave('cliente')
+        ->select('id', 'numero_documento', 'razon_social')
+        ->orderBy('razon_social')
+        ->get()
+        ->unique('numero_documento')
+        ->values();
+
+    return response()->json($personas);
+}
 
     public function listaClientes(Request $request)
     {

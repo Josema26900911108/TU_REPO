@@ -23,10 +23,11 @@ class UpdateClienteRequest extends FormRequest
     {
         $cliente = $this->route('cliente');
         return [
-            'razon_social' => 'required|max:80',
-            'direccion' => 'required|max:80',
-            'documento_id' => 'required|integer|exists:documentos,id',
-            'numero_documento' => 'required|max:20|unique:personas,numero_documento,'.$cliente->persona->id
+            'razon_social'     => 'required|max:80',
+            'direccion'        => 'required|max:80',
+            'telefono'         => 'nullable|string|max:20',
+            'documento_id'     => 'required|integer|exists:documentos,id',
+            'numero_documento' => 'required|max:20|unique:personas,numero_documento,' . $cliente->persona->id,
         ];
     }
 }

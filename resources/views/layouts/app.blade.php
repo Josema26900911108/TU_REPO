@@ -14,11 +14,7 @@
         <script src="{{ asset('js/all.js') }}"></script>
         @stack('css')
         <script src="{{ asset('js/jquery.min.js') }}"></script>
-        <script>
-            if (typeof Swal === 'undefined') {
-                document.write('<script src="https://jsdelivr.net"><\/script>');
-            }
-        </script>
+<script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     </head>
 
 
